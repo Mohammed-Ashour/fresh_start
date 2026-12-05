@@ -891,24 +891,27 @@ const agentView = (overrides = {}) => ({
   model: "gpt-6.2-sol", tier: undefined, thinking: "high", elapsedMs: 72_000, tokens: 38_000, cost: 0.21, ...overrides,
 });
 
-test("usage sums completed responses and ignores missing or malformed fields", () => {
+test("usage counts only output tokens, summed over responses, and ignores missing or malformed fields", () => {
   const job = extension.makeJob("cost", "Measure");
-  extension.addUsage(job, { input: 1000, output: 50, cacheRead: 200, cacheWrite: 10, cost: { total: 0.25 } });
+  // Input and cache reads are large on every turn; they must not reach the token count.
+  extension.addUsage(job, { input: 1000, output: 50, cacheRead: 200_000, cacheWrite: 10, cost: { total: 0.25 } });
+  extension.addUsage(job, { input: 90_000, output: 25, cacheRead: 300_000, cost: { total: 0.5 } });
   extension.addUsage(job, { input: 5, output: "lots", cost: { total: 0.5 } });
   for (const usage of [undefined, null, "text", {}, { cost: { total: Number.NaN } }]) extension.addUsage(job, usage);
-  assert.equal(job.tokens, 1265);
-  assert.equal(job.cost, 0.75);
+  assert.equal(job.tokens, 75);
+  assert.equal(job.cost, 1.25);
 });
 
 test("compact token and cost formats stay short and hide zero or unknown cost", () => {
   assert.deepEqual([0, 812, 1200, 38_400, 999_499, 999_500, 1_250_000].map(extension.compactTokens),
     ["0", "812", "1.2K", "38K", "999K", "1.0M", "1.3M"]);
+  assert.equal(extension.tokenLabel(38_400), "↓38K");
   assert.deepEqual([0, Number.NaN, 0.001, 0.21, 1.5].map(extension.formatCost), ["", "", "<$0.01", "$0.21", "$1.50"]);
 });
 
 test("agent line reads state, model, thinking, time, tokens, cost and activity in order", () => {
   assert.equal(extension.agentLine(agentView(), 200, plain),
-    "◐ #2 review · gpt-6.2-sol · high · 1m12s · 38K · $0.21 · reading parser.ts");
+    "◐ #2 review · gpt-6.2-sol · high · 1m12s · ↓38K · $0.21 · reading parser.ts");
   assert.equal(extension.agentLine(agentView({ state: "done", activity: "Finished", cost: 0, tokens: 0 }), 200, plain),
     "✓ #2 review · gpt-6.2-sol · high · 1m12s · Finished");
   assert.match(extension.agentLine(agentView({ state: "failed" }), 200, plain), /^✗ #2/);
@@ -944,12 +947,12 @@ test("agent line colors tier, thinking level and state through the theme", () =>
 });
 
 test("totals and completion headers use the widget's field order", () => {
-  assert.equal(extension.totalLine(3, 38_000, 0.52, 80, plain), "total · 3 agents · 38K · $0.52");
+  assert.equal(extension.totalLine(3, 38_000, 0.52, 80, plain), "total · 3 agents · ↓38K · $0.52");
   assert.equal(extension.totalLine(2, 0, 0, 80, plain), "total · 2 agents");
   assert.equal(extension.completionLine(agentView({ state: "done", elapsedMs: 100_000, tokens: 52_000, cost: 0.31 })),
-    "✓ #2 review · 1m40s · 52K · $0.31 · gpt-6.2-sol");
+    "✓ #2 review · 1m40s · ↓52K · $0.31 · gpt-6.2-sol");
   assert.equal(extension.completionLine(agentView({ state: "failed", elapsedMs: 100_000, tokens: 52_000, cost: 0 })),
-    "✗ #2 review · 1m40s · 52K · gpt-6.2-sol");
+    "✗ #2 review · 1m40s · ↓52K · gpt-6.2-sol");
 });
 
 test("tool activity names its verb and target only", () => {
@@ -975,7 +978,8 @@ test("dashboard keys select by agent and resolve one action; Esc and q close", (
     [1, ["m"], [{ kind: "message", id: 1 }]],
     [1, ["r"], []],
     [1, ["\x1b[B", "r"], [{ kind: "reply", id: 2 }]],
-    [1, ["\x1b[B", "\x1b[B", "s"], [{ kind: "stop", id: 3 }]],
+    [1, ["\x1b[B", "s"], [{ kind: "stop", id: 2 }]],
+    [1, ["\x1b[B", "\x1b[B", "s"], []],
     [1, ["x"], [{ kind: "stopAll" }]],
     [1, ["\x1b[A", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r"], [{ kind: "log", id: 3 }]],
     [1, ["q"], ["closed"]],
@@ -1091,9 +1095,10 @@ test("usage reaches status, the completion header and the widget totals", async 
     const first = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src", model: "mini-fixture/fixture-pro" });
     await waitFor(() => h.reports.length === 1);
     const status = await manage(h, { action: "status", id: first.id });
-    assert.equal(status.tokens, 1050);
+    // The fixture reports 1000 input and 50 output tokens; only output counts.
+    assert.equal(status.tokens, 50);
     assert.ok(status.cost > 0 && status.cost < 0.01, `cost ${status.cost}`);
-    assert.match(h.reports[0].content, /^✓ #1 lookup · \d+s · 1\.[01]K · <\$0\.01 · fixture-pro\n\n## Mini-agent #1/);
+    assert.match(h.reports[0].content, /^✓ #1 lookup · \d+s · ↓50 · <\$0\.01 · fixture-pro\n\n## Mini-agent #1/);
     await manage(h, { action: "start", name: "second", purpose: "list the files in src", model: "mini-fixture/fixture-pro" });
     await waitFor(() => h.reports.length === 2);
     const widget = h.widgets.filter(Boolean).at(-1);
@@ -1102,6 +1107,114 @@ test("usage reaches status, the completion header and the widget totals", async 
     // Most recently finished first.
     assert.match(lines[0], /^✓ #2 second/);
     assert.match(lines[1], /^✓ #1 lookup/);
-    assert.match(lines[2], /^total · 2 agents · 2\.1K · <\$0\.01$/);
+    assert.match(lines[2], /^total · 2 agents · ↓100 · <\$0\.01$/);
   } finally { await h.close(); }
+});
+
+test("dashboard s and r act only when they apply, and the footer shows only usable keys", () => {
+  const rows = [
+    agentView({ id: 1, name: "finished", state: "done", tokens: 0, cost: 0, activity: "Finished" }),
+    agentView({ id: 2, name: "asking", question: "Which file?" }),
+  ];
+  const actions = [];
+  const component = extension.createDashboard({ rows: () => rows, selected: 1, tui: { requestRender: () => {} },
+    theme: { fg: (_color, text) => text }, done: (action) => actions.push(action ?? "closed") });
+  const footer = () => component.render(200).at(-1);
+  assert.doesNotMatch(footer(), /s stop|r reply/);
+  component.handleInput("s");
+  assert.deepEqual(actions, []);
+  assert.match(component.render(200).at(-1), /#1 has finished, so there is nothing to stop/);
+  component.handleInput("r");
+  assert.deepEqual(actions, []);
+  assert.match(component.render(200).at(-1), /#1 has no question waiting/);
+  component.handleInput("\x1b[B");
+  assert.match(footer(), /r reply/);
+  assert.match(footer(), /s stop/);
+  component.handleInput("\x1b[A");
+  assert.doesNotMatch(component.render(200).at(-1), /has no question/);
+  component.handleInput("\x1b");
+  assert.deepEqual(actions, ["closed"]);
+  component.dispose();
+});
+
+test("dashboard s on a finished agent does nothing, so follow-up messages still work", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "follow", purpose: "List the files" });
+    await waitFor(() => h.reports.length === 1);
+    h.overlayKeys.push(["s"], ["\x1b"]);
+    await command(h, "");
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "done");
+    assert.equal(h.reports.length, 1);
+    await manage(h, { action: "message", id: 1, message: "Now focus on errors" });
+    await waitFor(() => h.reports.length === 2);
+    assert.match(JSON.stringify(service.requests.at(-1).messages), /Now focus on errors/);
+  } finally { await h.close(); }
+});
+
+test("stopping a finished agent closes it but keeps its final state", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "closing", purpose: "List the files" });
+    await waitFor(() => h.reports.length === 1);
+    await command(h, "stop 1");
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "done");
+    await assert.rejects(manage(h, { action: "message", id: 1, message: "Restart" }), /closed/);
+  } finally { await h.close(); }
+});
+
+test("dashboard m on a failed agent shows the error and never opens the input", async () => {
+  const service = await modelServer("error");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "broken", purpose: "Fail" });
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "failed");
+    h.overlayKeys.push(["m"], ["\x1b"]);
+    await command(h, "");
+    assert.deepEqual(h.inputs, []);
+    assert.ok(h.notifications.some((item) => item.level === "error" && /This agent is closed/.test(item.message)));
+  } finally { await h.close(); }
+});
+
+test("widget caps its height to a third of the terminal and names what is hidden", async () => {
+  const service = await modelServer("hang");
+  const h = commandHarness(service);
+  const theme = { fg: (_color, text) => text };
+  try {
+    for (let index = 1; index <= 8; index++) await manage(h, { action: "start", name: `agent${index}`, purpose: "Wait" });
+    const widget = h.widgets.filter(Boolean).at(-1);
+    const tall = widget({ terminal: { rows: 30 } }, theme).render(120);
+    assert.equal(tall.length, 9);
+    assert.doesNotMatch(tall.join("\n"), /more · alt\+m/);
+    const short = widget({ terminal: { rows: 12 } }, theme).render(120);
+    assert.equal(short.length, 4);
+    assert.match(short[0], /#1 agent1/);
+    assert.equal(short.at(-1), "+6 more · alt+m");
+    const unknown = widget({}, theme).render(120);
+    assert.equal(unknown.length, 6);
+    assert.equal(unknown.at(-1), "+4 more · alt+m");
+    for (const width of [8, 40]) {
+      for (const line of widget({ terminal: { rows: 12 } }, theme).render(width)) assert.ok(visibleWidth(line) <= width);
+    }
+    assert.equal(extension.widgetCap(2), 1);
+  } finally { await h.close(); }
+});
+
+test("pruning keeps the newest 50 finished runs and never drops live or questioned ones", () => {
+  const runs = new Map();
+  const add = (id, state, ended, question = false) => runs.set(id, { id, ended, job: { state, question: question ? { text: "?" } : undefined } });
+  for (let id = 1; id <= 60; id++) add(id, "done", id);
+  add(100, "running");
+  add(101, "starting");
+  add(102, "failed", 0);
+  add(103, "running", undefined, true);
+  add(104, "done", 0, true);
+  const dropped = extension.pruneRuns(runs);
+  assert.deepEqual(dropped.sort((a, b) => a - b), [...Array.from({ length: 10 }, (_unused, index) => index + 1), 102]);
+  const kept = [...runs.keys()].sort((a, b) => a - b);
+  assert.deepEqual(kept, [...Array.from({ length: 50 }, (_unused, index) => index + 11), 100, 101, 103, 104]);
+  assert.deepEqual(extension.pruneRuns(runs), []);
 });

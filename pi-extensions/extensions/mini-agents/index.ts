@@ -49,7 +49,7 @@ export interface Job {
   log: string[];
   draft: string;
   inbox: string[];
-  /** Tokens (input + output + cache read + cache write) and cost, summed over completed model responses. */
+  /** Output tokens and cost, summed over completed model responses. Input and cache tokens are not counted. */
   tokens: number;
   cost: number;
   session?: AgentSession;
@@ -83,6 +83,7 @@ export const runLimitMs = (): number => {
 };
 const ICON: Record<State, string> = { starting: "○", running: "●", done: "✓", failed: "✗", cancelled: "■" };
 const SPINNER = ["◐", "◓", "◑", "◒"];
+const isLive = (state: State): boolean => state === "starting" || state === "running";
 const STATE_COLOR: Record<State, ThemeColor> = { starting: "accent", running: "accent", done: "success", failed: "error", cancelled: "muted" };
 const TIER_COLOR: Record<Tier, ThemeColor> = { fast: "success", default: "accent", strong: "warning" };
 const THINKING_COLOR: Record<ThinkingLevel, ThemeColor> = {
@@ -99,6 +100,8 @@ const TOOL_VERB: Record<string, string> = {
 /** Widget shows live agents plus agents that finished within this window, at most this many. */
 const RECENT_MS = 5 * 60_000;
 const RECENT_LIMIT = 3;
+/** Finished runs kept in memory for status, list and follow-ups. */
+const FINISHED_LIMIT = 50;
 const LOG_LIMIT = 500;
 const CONTEXT_LIMIT = 60_000;
 const START_TOOL = "mini_agents";
@@ -110,14 +113,14 @@ export function makeJob(name: string, purpose: string): Job {
   return { name, instructions: purpose, state: "starting", activity: "Preparing", output: "", log: [], draft: "", inbox: [], tokens: 0, cost: 0 };
 }
 
-/** Add one completed model response's usage. O(1); missing or non-numeric fields count as zero. */
+/** Add one completed model response's output tokens and cost. O(1); missing or non-numeric fields count as zero. */
 export function addUsage(job: Pick<Job, "tokens" | "cost">, usage: unknown): void {
   if (!usage || typeof usage !== "object") return;
   const count = (key: string): number => {
     const value = Reflect.get(usage, key);
     return typeof value === "number" && Number.isFinite(value) ? value : 0;
   };
-  job.tokens += count("input") + count("output") + count("cacheRead") + count("cacheWrite");
+  job.tokens += count("output");
   const cost = Reflect.get(usage, "cost");
   const total = cost && typeof cost === "object" ? Reflect.get(cost, "total") : undefined;
   if (typeof total === "number" && Number.isFinite(total)) job.cost += total;
@@ -129,6 +132,11 @@ export function compactTokens(tokens: number): string {
   if (tokens < 10_000) return `${(tokens / 1000).toFixed(1)}K`;
   if (tokens < 999_500) return `${Math.round(tokens / 1000)}K`;
   return `${(tokens / 1_000_000).toFixed(1)}M`;
+}
+
+/** Output tokens with a down-arrow label, e.g. ↓38K. */
+export function tokenLabel(tokens: number): string {
+  return `↓${compactTokens(tokens)}`;
 }
 
 /** Dollar cost with two decimals. Empty when the cost is zero or unknown. */
@@ -148,7 +156,7 @@ export function activityFor(tool: string, args: unknown): string {
   const verb = TOOL_VERB[tool] ?? `using ${tool}`;
   const target = args && typeof args === "object" ? Reflect.get(args, "path") ?? Reflect.get(args, "url") : undefined;
   const label = typeof target === "string" && target ? target.split("/").filter(Boolean).pop() || target : "";
-  return progressText(label ? `${verb} ${label}` : verb).slice(0, 120);
+  return truncateToWidth(progressText(label ? `${verb} ${label}` : verb), 120);
 }
 
 /** Pull readable text out of message content: plain strings, text parts, and tool-call names. */
@@ -210,7 +218,7 @@ export function jobLog(job: Job): string[] {
 /** Snapshot one run for rendering. `now` only matters while the run is still live. */
 function agentView(run: Run, now: number): AgentView {
   return {
-    id: run.id, name: progressText(run.job.name).slice(0, 80), state: run.job.state,
+    id: run.id, name: truncateToWidth(progressText(run.job.name), 80), state: run.job.state,
     activity: progressText(run.job.activity), question: run.job.question ? progressText(run.job.question.text) : undefined,
     model: run.model.id, tier: run.tier, thinking: run.thinking,
     elapsedMs: (run.ended ?? now) - run.started, tokens: run.job.tokens, cost: run.job.cost,
@@ -232,7 +240,7 @@ export function agentLine(view: AgentView, width: number, paint: Paint): string 
     paint(THINKING_COLOR[view.thinking], view.thinking),
     paint("muted", elapsed(view.elapsedMs)),
   ];
-  if (view.tokens > 0) parts.push(paint("muted", compactTokens(view.tokens)));
+  if (view.tokens > 0) parts.push(paint("muted", tokenLabel(view.tokens)));
   const cost = formatCost(view.cost);
   if (cost) parts.push(paint("muted", cost));
   let line = parts.join(sep);
@@ -242,10 +250,27 @@ export function agentLine(view: AgentView, width: number, paint: Paint): string 
   return truncateToWidth(line, width);
 }
 
+/** Widget height limit: a third of the terminal, at least one line. Six when the terminal size is unknown. */
+export function widgetCap(rows: number | undefined): number {
+  return rows ? Math.max(1, Math.floor(rows / 3)) : 6;
+}
+
+/** Keep the newest `limit` finished runs and drop the rest. Live runs and runs with a pending question are never dropped. */
+export function pruneRuns<T extends { id: number; ended?: number; job: { state: State; question?: unknown } }>(
+  runs: Map<number, T>, limit = FINISHED_LIMIT,
+): number[] {
+  const finished = [...runs.values()]
+    .filter((run) => !isLive(run.job.state) && !run.job.question)
+    .sort((a, b) => (b.ended ?? 0) - (a.ended ?? 0));
+  const dropped = finished.slice(limit).map((run) => run.id);
+  for (const id of dropped) runs.delete(id);
+  return dropped;
+}
+
 /** Combined totals when more than one agent ran. */
 export function totalLine(count: number, tokens: number, cost: number, width: number, paint: Paint): string {
   const cents = formatCost(cost);
-  const parts = ["total", `${count} agents`, ...(tokens > 0 ? [compactTokens(tokens)] : []), ...(cents ? [cents] : [])];
+  const parts = ["total", `${count} agents`, ...(tokens > 0 ? [tokenLabel(tokens)] : []), ...(cents ? [cents] : [])];
   return truncateToWidth(paint("muted", parts.join(" · ")), width);
 }
 
@@ -253,7 +278,7 @@ export function totalLine(count: number, tokens: number, cost: number, width: nu
 export function completionLine(view: AgentView): string {
   const glyph = view.state === "done" ? "✓" : view.state === "failed" ? "✗" : "■";
   const parts = [`${glyph} #${view.id} ${view.name}`, elapsed(view.elapsedMs)];
-  if (view.tokens > 0) parts.push(compactTokens(view.tokens));
+  if (view.tokens > 0) parts.push(tokenLabel(view.tokens));
   const cost = formatCost(view.cost);
   if (cost) parts.push(cost);
   parts.push(view.model);
@@ -261,11 +286,20 @@ export function completionLine(view: AgentView): string {
 }
 
 export type DashboardAction = { kind: "log" | "message" | "reply" | "stop"; id: number } | { kind: "stopAll" };
-const DASHBOARD_HINT = "↑↓ select · Enter log · m message · r reply · s stop · x stop active · Esc close";
+/** Footer keys for the selected row. `r` appears only with a pending question; `s` only while the agent is live. */
+function dashboardHint(row: AgentView | undefined): string {
+  return [
+    "↑↓ select", "Enter log", "m message",
+    ...(row?.question ? ["r reply"] : []),
+    ...(row && isLive(row.state) ? ["s stop"] : []),
+    "x stop active", "Esc close",
+  ].join(" · ");
+}
 
 /**
  * Overlay listing every agent. Rows come from `rows()` at each render, so state stays live.
  * Keys resolve to one DashboardAction and close the overlay; the caller acts and reopens it.
+ * A key that does not apply to the selected row leaves the dashboard open and shows a notice.
  */
 export function createDashboard(options: {
   rows: () => AgentView[]; selected?: number; tui: Pick<TUI, "requestRender"> & { terminal?: { rows: number } };
@@ -274,6 +308,7 @@ export function createDashboard(options: {
   const { rows, tui, theme } = options;
   const paint: Paint = (color, text) => theme.fg(color, text);
   let selected = options.selected;
+  let notice = "";
   let closed = false;
   const timer = setInterval(() => tui.requestRender(), 1000);
   const finish = (action?: DashboardAction): void => {
@@ -288,6 +323,7 @@ export function createDashboard(options: {
     render(width: number): string[] {
       const list = rows();
       const index = indexOf(list);
+      const run = list[index];
       const view = height();
       const start = Math.min(Math.max(0, index - Math.floor(view / 2)), Math.max(0, list.length - view));
       const active = list.filter((row) => row.state === "starting" || row.state === "running").length;
@@ -300,15 +336,16 @@ export function createDashboard(options: {
         })
         : [paint("muted", "No mini-agents yet. Start one with /mini-agents name: purpose.")];
       return [
-        `${paint("accent", "Mini-agents")} ${paint("muted", `· ${active} active · ${list.length} total${tokens > 0 ? ` · ${compactTokens(tokens)}` : ""}${cost ? ` · ${cost}` : ""}`)}`,
+        `${paint("accent", "Mini-agents")} ${paint("muted", `· ${active} active · ${list.length} total${tokens > 0 ? ` · ${tokenLabel(tokens)}` : ""}${cost ? ` · ${cost}` : ""}`)}`,
         ...body,
-        paint("muted", DASHBOARD_HINT),
+        notice ? paint("warning", notice) : paint("muted", dashboardHint(run)),
       ].map((line) => truncateToWidth(line, width));
     },
     handleInput(data: string): void {
       const list = rows();
       const index = indexOf(list);
       const run = list[index];
+      notice = "";
       if (matchesKey(data, Key.escape) || data === "q") { finish(); return; }
       if (matchesKey(data, Key.up)) { if (run) selected = list[Math.max(0, index - 1)]!.id; }
       else if (matchesKey(data, Key.down)) { if (run) selected = list[Math.min(list.length - 1, index + 1)]!.id; }
@@ -316,8 +353,14 @@ export function createDashboard(options: {
       else if (!run) return;
       else if (matchesKey(data, Key.enter)) finish({ kind: "log", id: run.id });
       else if (data === "m") finish({ kind: "message", id: run.id });
-      else if (data === "r") { if (run.question) finish({ kind: "reply", id: run.id }); return; }
-      else if (data === "s") finish({ kind: "stop", id: run.id });
+      else if (data === "r") {
+        if (run.question) finish({ kind: "reply", id: run.id });
+        else notice = `#${run.id} has no question waiting.`;
+      }
+      else if (data === "s") {
+        if (isLive(run.state)) finish({ kind: "stop", id: run.id });
+        else notice = `#${run.id} has finished, so there is nothing to stop. m sends a follow-up.`;
+      }
       tui.requestRender();
     },
     invalidate(): void {},
@@ -717,7 +760,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
   let clock: ReturnType<typeof setInterval> | undefined;
   let peekTarget: Run | undefined;
 
-  const active = (run: Run): boolean => run.job.state === "starting" || run.job.state === "running";
+  const active = (run: Run): boolean => isLive(run.job.state);
   const summary = (run: Run) => ({
     id: run.id, name: run.job.name, purpose: run.task, state: run.job.state,
     activity: run.job.activity, model: run.modelId, tier: run.tier, thinking: run.thinking, options: run.options, cwd: run.cwd,
@@ -745,12 +788,14 @@ export default function miniAgents(pi: ExtensionAPI): void {
     // The clock runs only while something on screen can change: a live agent, a recent finish, or the peek panel.
     if (all.some((run) => active(run) || recent(run)) || peekTarget && active(peekTarget)) clock ??= setInterval(refresh, 1000);
     else { clearInterval(clock); clock = undefined; }
-    ctx.ui.setWidget("mini-agents", shown.length ? (_tui, theme) => ({
+    ctx.ui.setWidget("mini-agents", shown.length ? (tui, theme) => ({
       render: (width: number) => {
         const paint: Paint = (color, text) => theme.fg(color, text);
         const lines = shown.map((view) => agentLine(view, width, paint));
         if (all.length > 1) lines.push(totalLine(all.length, totalTokens, totalCost, width, paint));
-        return lines;
+        const cap = widgetCap(tui.terminal?.rows);
+        if (lines.length <= cap) return lines;
+        return [...lines.slice(0, cap - 1), truncateToWidth(paint("muted", `+${lines.length - cap + 1} more · alt+m`), width)];
       },
       invalidate(): void {},
     }) : undefined);
@@ -769,6 +814,8 @@ export default function miniAgents(pi: ExtensionAPI): void {
   /** Stamp when each finished run stopped, so its elapsed time stays fixed. */
   function settle(now: number): void {
     for (const run of runs.values()) if (run.ended === undefined && !active(run)) run.ended = now;
+    const dropped = pruneRuns(runs);
+    if (peekTarget && dropped.includes(peekTarget.id)) peekTarget = undefined;
   }
   /** Live agents first, then the rest, most recently finished first. */
   function dashboardRows(): AgentView[] {
@@ -862,7 +909,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
   interface StartOptions extends AgentOptions { name: string; purpose: string; model?: string; context?: boolean }
   async function start(params: StartOptions, ctx: ExtensionContext, parent?: ExtensionToolContext, manual = false): Promise<Run> {
     if (shuttingDown) throw new Error("Session is closed.");
-    const name = progressText(params.name).slice(0, 80);
+    const name = Array.from(progressText(params.name)).slice(0, 80).join("");
     const purpose = params.purpose.trim();
     if (!name || !purpose) throw new Error("An agent needs a name and purpose.");
     if (params.readOnly === false) {
@@ -945,15 +992,20 @@ export default function miniAgents(pi: ExtensionAPI): void {
       catch (error) { cleanup(); reject(error); }
     });
   }
+  /** Cancel a live run, which ends as cancelled. A finished run keeps its final state and only closes its session. */
   function stop(run: Run): void {
     run.controller.abort("Cancelled by user");
-    if (!active(run)) { run.job.session?.dispose(); run.job.session = undefined; run.job.state = "cancelled"; run.job.activity = "Stopped"; }
+    if (!active(run)) { run.job.session?.dispose(); run.job.session = undefined; }
     refresh();
+  }
+  /** Throws when the agent cannot take a message. Runs before any input prompt opens. */
+  function ensureMessageable(run: Run): void {
+    if (run.controller.signal.aborted || ["failed", "cancelled"].includes(run.job.state)) throw new Error("This agent is closed. Start a new agent.");
+    if (!active(run) && run.options.readOnly === false) ensureWriterAvailable(run);
   }
   function message(run: Run, text: string): void {
     if (!text.trim()) throw new Error("A message cannot be blank.");
-    if (run.controller.signal.aborted || ["failed", "cancelled"].includes(run.job.state)) throw new Error("This agent is closed. Start a new agent.");
-    if (!active(run) && run.options.readOnly === false) ensureWriterAvailable(run);
+    ensureMessageable(run);
     addLog(run.job, `← ${progressText(text)}`);
     if (run.job.question) run.job.question.answer(text);
     else if (active(run)) run.job.inbox.push(text);
@@ -1015,7 +1067,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
     if (id) return find(Number(id.replace(/^#/, "")));
     const candidates = [...runs.values()].filter((run) => !waiting || run.job.question);
     if (!candidates.length) { ctx.ui.notify("No matching mini-agents.", "info"); return; }
-    const labels = candidates.map((run) => `#${run.id} ${run.job.name} · ${run.job.state} · ${progressText(run.task).slice(0, 60)}`);
+    const labels = candidates.map((run) => `#${run.id} ${run.job.name} · ${run.job.state} · ${truncateToWidth(progressText(run.task), 60)}`);
     const selection = await ctx.ui.select("Choose mini-agent", labels);
     return candidates[labels.indexOf(selection || "")];
   }
@@ -1042,6 +1094,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
           await ctx.ui.custom<void>((tui, theme, _keys, done) => createPeekView(() => `#${run.id} ${run.job.name} · ${run.job.activity}`, run.job, tui, theme, done), overlayOptions);
         } else {
           if (action.kind === "reply" && !run.job.question) throw new Error("No question is waiting for this agent.");
+          ensureMessageable(run);
           const text = await ctx.ui.input(`${action.kind === "reply" ? "Reply to" : "Message"} #${run.id} ${run.job.name}`, run.job.question?.text);
           if (text?.trim()) message(run, text);
         }
