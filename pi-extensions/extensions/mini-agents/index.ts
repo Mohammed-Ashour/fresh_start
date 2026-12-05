@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-tui";
 
 import { readGithubData, readGithubPr, readPrFile, type PrSnapshot } from "./github.ts";
+import { keyOf, matchesAny, parseSettings, pickModel, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
 
 type State = "starting" | "running" | "done" | "failed" | "cancelled";
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -52,6 +53,9 @@ export interface Job {
 interface Run {
   id: number;
   modelId: string;
+  /** Purpose tier and thinking level when routing chose the model. */
+  tier?: Tier;
+  thinking: ThinkingLevel;
   task: string;
   cwd: string;
   job: Job;
@@ -75,6 +79,8 @@ const LOG_LIMIT = 500;
 const CONTEXT_LIMIT = 60_000;
 const START_TOOL = "mini_agents";
 const START_LIMIT_MS = 60_000;
+/** Model menu entry that clears the saved model. Has no slash, so it can't collide with a model. */
+const AUTO_MODEL = "auto";
 
 export function makeJob(name: string, purpose: string): Job {
   return { name, instructions: purpose, state: "starting", activity: "Preparing", output: "", log: [], draft: "", inbox: [] };
@@ -183,12 +189,25 @@ export function readDefaults(path: string): Defaults {
   if (model !== undefined && (typeof model !== "string" || !model.includes("/"))) throw new Error("Invalid saved model; use provider/model-id");
   return model ? { model } : {};
 }
-export function saveDefault(path: string, value: string): void {
+/** Saves one key, keeping the rest of the file. Throws on a malformed file rather than overwriting it. */
+export function updateSettingsFile(path: string, patch: Record<string, unknown>): void {
   readDefaults(path);
   const previous = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
   const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify({ ...previous, model: value }, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(temporary, `${JSON.stringify({ ...previous, ...patch }, null, 2)}\n`, { mode: 0o600 });
   renameSync(temporary, path);
+}
+/** `undefined` clears the saved model, so routing applies again. */
+export function saveDefault(path: string, value: string | undefined): void {
+  updateSettingsFile(path, { model: value });
+}
+/** Routing settings. Missing or malformed values fall back to defaults; never throws. */
+export function readSettings(path: string): ModelSettings {
+  try {
+    return parseSettings(existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined);
+  } catch {
+    return parseSettings(undefined);
+  }
 }
 
 /** Build a searchable menu using Pi's input, fuzzy matching, and selection components. */
@@ -513,7 +532,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
   const active = (run: Run): boolean => run.job.state === "starting" || run.job.state === "running";
   const summary = (run: Run) => ({
     id: run.id, name: run.job.name, purpose: run.task, state: run.job.state,
-    activity: run.job.activity, model: run.modelId, options: run.options, cwd: run.cwd,
+    activity: run.job.activity, model: run.modelId, tier: run.tier, thinking: run.thinking, options: run.options, cwd: run.cwd,
     question: run.job.question?.text, reportPath: join(run.directory, "results.md"),
   });
   function find(id?: number): Run {
@@ -603,18 +622,24 @@ export default function miniAgents(pi: ExtensionAPI): void {
   }
 
   /**
-   * Asks the auto-mode extension (if installed) for a model fitting this purpose,
-   * over the `auto-mode:pick` event. The answer arrives synchronously; without
-   * auto-mode nobody responds and the caller falls back to the parent model.
+   * Purpose-based pick from models.ts. Any failure or no fitting model returns
+   * undefined, and the caller uses the parent model. Starting an agent never
+   * fails because of routing.
    */
-  function routeByPurpose(purpose: string, available: Model<Api>[], current: Model<Api> | undefined, conversation?: string): { model: Model<Api>; thinking: ThinkingLevel } | undefined {
-    let answer: { provider: string; id: string; thinking: ThinkingLevel } | undefined;
-    pi.events?.emit("auto-mode:pick", {
-      purpose, models: available, current, contextTokens: Math.ceil((conversation?.length ?? 0) / 4),
-      respond: (pick: { provider: string; id: string; thinking: ThinkingLevel }) => { answer ??= pick; },
-    });
-    const model = answer && available.find((candidate) => candidate.provider === answer!.provider && candidate.id === answer!.id);
-    return model && { model, thinking: answer!.thinking };
+  function routeByPurpose(purpose: string, available: Model<Api>[], parent: Model<Api> | undefined, conversation: string | undefined):
+    { model: Model<Api>; tier: Tier; thinking: ThinkingLevel } | undefined {
+    try {
+      const settings = readSettings(configPath);
+      if (!settings.routing) return undefined;
+      const route = pickModel({
+        purpose, models: available as ModelInfo[], parent: parent as ModelInfo | undefined,
+        contextTokens: Math.ceil((purpose.length + (conversation?.length ?? 0)) / 4), settings,
+      });
+      const model = route && available.find((candidate) => candidate.provider === route.model.provider && candidate.id === route.model.id);
+      return route && model ? { model, tier: route.tier, thinking: route.thinking } : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   interface StartOptions extends AgentOptions { name: string; purpose: string; model?: string; context?: boolean }
@@ -628,18 +653,20 @@ export default function miniAgents(pi: ExtensionAPI): void {
       if (!parent && !manual) throw new Error("Writable execution needs a checked parent tool context.");
     } else if (params.tools) throw new Error("tools selects parent capabilities and requires readOnly: false.");
     const available = ctx.modelRegistry.getAvailable();
+    // Precedence: explicit model > saved default > purpose routing > parent model > first available.
     const modelId = params.model || readDefaults(configPath).model;
     const conversation = params.context ? conversationText(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages) : undefined;
-    // No explicit or saved model: let auto-mode route by purpose when installed.
     const routed = modelId ? undefined : routeByPurpose(purpose, available, ctx.model, conversation);
     const model = modelId ? available.find((candidate) => `${candidate.provider}/${candidate.id}` === modelId) : routed?.model || ctx.model || available[0];
     if (!model) throw new Error(`Model ${modelId || "default"} is unavailable. Use /mini-agents model or specify an available model.`);
     const cwd = ctx.cwd;
     mkdirSync(join(getAgentDir(), "mini-agents-runs"), { recursive: true, mode: 0o700 });
+    const thinking = routed?.thinking || ctx.thinkingLevel || "medium";
     const run: Run = {
       id: nextId++, task: purpose, cwd, job: makeJob(name, purpose), model, modelId: `${model.provider}/${model.id}`,
+      tier: routed?.tier, thinking,
       options: { readOnly: params.readOnly !== false, web: !!params.web, pr: !!params.pr, tools: params.tools },
-      resources: { parent, skills, conversation, thinkingLevel: routed?.thinking || ctx.thinkingLevel || "medium", settings: pi.getSettings() },
+      resources: { parent, skills, conversation, thinkingLevel: thinking, settings: pi.getSettings() },
       context: ctx, directory: mkdtempSync(join(getAgentDir(), "mini-agents-runs", "agent-")),
       started: Date.now(), controller: new AbortController(),
     };
@@ -767,18 +794,52 @@ export default function miniAgents(pi: ExtensionAPI): void {
   }
   const help = [
     "/mini-agents [--write] [--web] [--pr] [--context] <name>: <purpose>",
-    "/mini-agents list | model | help",
+    "/mini-agents list | model | deny [add|remove|clear] <globs> | help",
     "/mini-agents peek [id] | peek log [id] | peek close",
     "/mini-agents message <id> <text> | reply <id> <answer>",
     "/mini-agents stop [id|all]",
     "Read-only by default. --write uses the parent's checked tools in the shared checkout.",
     "Messages queue after current work, answer pending questions, or resume a completed conversation.",
   ];
+  /** Saved blocks, built-in block shown, and which available models a new pattern would catch. */
+  function denyCommand(tail: string, models: ModelInfo[]): string {
+    readDefaults(configPath);  // refuse to edit a malformed settings file
+    const trimmed = tail.trim();
+    const action = trimmed.split(/\s+/)[0] ?? "";
+    const argText = trimmed.slice(action.length).trim();
+    // Commas separate patterns when given, so a pattern may contain spaces; otherwise whitespace does.
+    const patterns = argText.includes(",")
+      ? argText.split(",").map((s) => s.trim()).filter(Boolean)
+      : argText.split(/\s+/).filter(Boolean);
+    const saved = readSettings(configPath).deny;
+    const notes: string[] = [];
+    const save = (list: string[]) => updateSettingsFile(configPath, { deny: list });
+    if (action === "add" && patterns.length) {
+      save([...new Set([...saved, ...patterns])]);
+      const hits = models.filter((m) => matchesAny(m, patterns)).map(keyOf);
+      notes.push(hits.length ? `Matches now: ${hits.join(", ")}` : "Matches no available model yet; it applies when one appears.");
+    } else if (action === "remove" && patterns.length) {
+      const missing = patterns.filter((p) => !saved.includes(p));
+      save(saved.filter((p) => !patterns.includes(p)));
+      if (missing.length) notes.push(`Not in saved blocks: ${missing.join(", ")}`);
+    } else if (action === "clear") {
+      save([]);
+    } else if (action) {
+      return "Usage: /mini-agents deny [add|remove|clear] <globs>, comma-separated if a pattern has spaces";
+    }
+    const list = readSettings(configPath).deny;
+    return [...notes,
+      `Blocked: ${list.length ? list.join(", ") : "none"}`,
+      "Always blocked: Sonnet 5.5 in any spelling (built in)",
+      "Blocks apply to purpose routing only. An explicit or saved model is used as chosen.",
+    ].join("\n");
+  }
+
   pi.registerCommand("mini-agents", {
-    description: "Named background agents: start, list, peek, message, reply, stop, model, help",
+    description: "Named background agents: start, list, peek, message, reply, stop, model, deny, help",
     getArgumentCompletions(prefix) {
       if (/\s/.test(prefix)) return null;
-      const items = ["list", "peek", "message", "reply", "stop", "model", "help", "--context", "--write", "--web", "--pr"]
+      const items = ["list", "peek", "message", "reply", "stop", "model", "deny", "help", "--context", "--write", "--web", "--pr"]
         .filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value }));
       return items.length ? items : null;
     },
@@ -792,10 +853,13 @@ export default function miniAgents(pi: ExtensionAPI): void {
         if (command === "list") { ctx.ui.notify([...runs.values()].map((run) => `#${run.id} ${run.job.name} · ${run.job.state} · ${run.task}${run.job.question ? ` · Question: ${run.job.question.text}` : ""}`).join("\n") || "No mini-agents yet.", "info"); return; }
         if (command === "model") {
           const models = ctx.modelRegistry.getAvailable();
-          const selected = await ctx.ui.custom<string | undefined>((tui, theme, _keys, done) => createSearchMenu("Mini-agent model", models.map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` })), theme, done, () => tui.requestRender()));
-          if (selected) { saveDefault(configPath, selected); ctx.ui.notify(`Mini-agent model: ${selected}`, "info"); }
+          const items = [{ value: AUTO_MODEL, label: "auto (by purpose)" }, ...models.map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` }))];
+          const selected = await ctx.ui.custom<string | undefined>((tui, theme, _keys, done) => createSearchMenu("Mini-agent model", items, theme, done, () => tui.requestRender()));
+          if (selected === AUTO_MODEL) { saveDefault(configPath, undefined); ctx.ui.notify("Mini-agent model: auto (by purpose)", "info"); }
+          else if (selected) { saveDefault(configPath, selected); ctx.ui.notify(`Mini-agent model: ${selected}`, "info"); }
           return;
         }
+        if (command === "deny") { ctx.ui.notify(denyCommand(args.trim().slice(command.length), ctx.modelRegistry.getAvailable() as ModelInfo[]), "info"); return; }
         if (command === "peek" && rest[0] === "close") { peekTarget = undefined; refresh(); return; }
         if (["peek", "stop", "message", "reply"].includes(command)) {
           if (command === "stop" && rest[0] === "all") { for (const run of runs.values()) stop(run); return; }

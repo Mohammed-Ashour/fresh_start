@@ -38,7 +38,7 @@ Every active agent appears above the editor with its ID, name, purpose, elapsed 
 - `/mini-agents message <id> <text>` queues a message after current work or resumes a completed agent's existing conversation. If it is waiting for an answer, the message answers that question instead.
 - `/mini-agents reply <id> [answer]` answers a pending question, prompting for text if omitted. Questions notify the user and appear in the parent conversation without opening a modal.
 - `/mini-agents stop [id]` cancels work and closes the child's session. Without an ID, pick an agent. `stop all` closes all agents. Cancellation does not undo edits.
-- `/mini-agents model` saves one model default. Otherwise, with the auto-mode extension installed, each new agent gets a model and thinking level picked from its purpose (cheap for lookups, strong for reviews and debugging; `/auto` blocks and favorites apply). Without auto-mode, agents use the current parent model. Old per-role settings remain in the settings file but are no longer used.
+- `/mini-agents model` saves one model default, or `auto (by purpose)` to clear it. `/mini-agents deny [add|remove|clear] <globs>` blocks models for routing. See Model selection below.
 - `/mini-agents help` shows syntax. Subcommands and flags autocomplete.
 
 Results and questions appear in the parent chat without triggering a model turn. The main model can poll `status` or `list` on its next turn. Completed agents retain their conversation until stopped or the parent closes. Failed or stopped agents cannot resume; start another one.
@@ -56,9 +56,40 @@ One model-only tool, `mini_agents`, supports:
 {"action":"stop","id":1}
 ```
 
-Start returns an ID immediately. Optional `model` is a `provider/model-id`; `web` and `pr` correspond to command flags. `tools` limits parent-proxied tools and requires `readOnly: false`. Fixed read-only helpers, web tools when requested, and `ask_user` remain available. Status includes purpose, state, activity, question, bounded output, recent log lines and report path.
+Start returns an ID immediately. Optional `model` is a `provider/model-id`, and without it the model is chosen as described in Model selection; `web` and `pr` correspond to command flags. `tools` limits parent-proxied tools and requires `readOnly: false`. Fixed read-only helpers, web tools when requested, and `ask_user` remain available. Start and status include the model, `tier` (when routed), `thinking`, purpose, state, activity, question, bounded output, recent log lines and report path.
 
 Model-created writable agents use the tool call's checked parent executor directly. Manual writable startup queues a main-session call to the same tool with a stored, one-use token. Enable `mini_agents` in the parent tool configuration. Queued startup is visible and cancellable, and expires after one minute. Children cannot call this model-only management tool or recursively delegate through the nested executor.
+
+## Model selection
+
+Each agent's model comes from the first of these that applies:
+
+1. `model` in the model tool's start call (`provider/model-id`)
+2. the saved default from `/mini-agents model`
+3. purpose routing, when `routing` is on
+4. the parent session's model
+
+Routing picks a model and thinking level from the purpose text. Lookups and listings get a cheap, low-thinking model. Reviews, debugging and refactors get a strong, high-thinking one. It only uses the newest version of each model family, and it stays on the parent's provider when that provider has a fitting model. Routing never fails a start: any error or no pick uses the parent model. Start results and `status` include `model`, `tier` and `thinking`.
+
+Settings live in `~/.pi/agent/mini-agents-models.json` next to the saved `model`. Missing or invalid values fall back to defaults, and a file that is not valid JSON is never overwritten.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `routing` | `true` | Route agents with no explicit or saved model by purpose |
+| `deny` | `[]` | Glob patterns (`*`, `?`) of models routing must not use. Matched against `provider/id`, the id and the display name |
+| `budget` | `"balanced"` | `"frugal"`, `"balanced"` or `"max"`: how far up the model range each tier goes |
+| `includeFree` | `false` | Allow zero-priced models from providers that also sell priced ones |
+| `thinking` | `{"fast":"low","default":"medium","strong":"high"}` | Thinking level per tier |
+
+Sonnet 5.5 is always blocked for routing, in any spelling, and cannot be removed. `deny` blocks only routing. An explicit or saved model is used as chosen. Blocking the newest version of a family never falls back to an older one.
+
+```text
+/mini-agents deny                         list blocks and the built-in Sonnet 5.5 block
+/mini-agents deny add *-preview*          block globs; shows which available models match
+/mini-agents deny add *Claude Sonnet*, *luna*   commas separate patterns that contain spaces
+/mini-agents deny remove *luna*
+/mini-agents deny clear
+```
 
 ## Workspace and permissions
 

@@ -44,7 +44,7 @@ const { visibleWidth } = await import(pathToFileURL(dependencyPath("@earendil-wo
 function fixture() { return mkdtempSync(join(temporary, "case-")); }
 
 /** Serve a deterministic streaming model without paid API calls. */
-async function modelServer(mode = "success") {
+async function modelServer(mode = "success", { extraModel = false } = {}) {
   const requests = [];
   const server = createServer(async (request, response) => {
     let body = "";
@@ -90,7 +90,11 @@ async function modelServer(mode = "success") {
     models: [{
       id: "fixture", name: "Fixture", reasoning: false, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000,
-    }],
+    // With a priced sibling, the free fixture is a free tier that routing skips.
+    }, ...(extraModel ? [{
+      id: "fixture-pro", name: "Fixture Pro", reasoning: true, input: ["text"],
+      cost: { input: 1, output: 5, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000,
+    }] : [])],
   });
   return { runtime, model: runtime.getModel("mini-fixture", "fixture"), requests,
     close: async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); } };
@@ -128,6 +132,7 @@ function commandHarness(service, options = {}) {
   let bootstrap;
   let blocked = false;
   let permissionCommand;
+  const menuQuery = options.menuQuery ?? "fixture";
   extension.default({
     registerTool: (tool) => registeredTools.set(tool.name, tool),
     getActiveTools: () => [...registeredTools.keys()],
@@ -211,7 +216,7 @@ function commandHarness(service, options = {}) {
         return new Promise((resolve) => {
           component = factory(tui, { fg: (_color, text) => text }, {}, resolve);
           component.focused = true;
-          component.handleInput("fixture");
+          component.handleInput(menuQuery);
           component.handleInput("\r");
         });
       },
@@ -762,4 +767,93 @@ test("question answers clear the pending slot before another message arrives", a
   controller.abort();
   await assert.rejects(cancelled, /cancelled/);
   assert.equal(job.question, undefined);
+});
+
+test("model precedence: explicit model > saved default > purpose routing > parent model", async () => {
+  const service = await modelServer("success", { extraModel: true });
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    // Routing: the free fixture is skipped next to the priced one; the fast tier gets low thinking.
+    const routed = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    assert.equal(routed.model, "mini-fixture/fixture-pro");
+    assert.equal(routed.tier, "fast");
+    assert.equal(routed.thinking, "low");
+    await waitFor(() => h.reports.length === 1);
+    // An explicit model overrides routing.
+    const explicit = await manage(h, { action: "start", name: "explicit", purpose: "list the files in src", model: "mini-fixture/fixture" });
+    assert.equal(explicit.model, "mini-fixture/fixture");
+    assert.equal(explicit.tier, undefined);
+    await waitFor(() => h.reports.length === 2);
+    // A saved default overrides routing.
+    writeFileSync(settingsPath, JSON.stringify({ model: "mini-fixture/fixture" }));
+    const saved = await manage(h, { action: "start", name: "saved", purpose: "debug the crash" });
+    assert.equal(saved.model, "mini-fixture/fixture");
+    assert.equal(saved.tier, undefined);
+    await waitFor(() => h.reports.length === 3);
+    // Routing off: the parent model.
+    writeFileSync(settingsPath, JSON.stringify({ routing: false }));
+    const parent = await manage(h, { action: "start", name: "parent", purpose: "debug the crash" });
+    assert.equal(parent.model, "mini-fixture/fixture");
+    assert.equal(parent.thinking, "medium");
+    await waitFor(() => h.reports.length === 4);
+  } finally { await h.close(); }
+});
+
+test("routing never blocks a start: a throw or no fitting model uses the parent model", async () => {
+  // A throw: a catalog entry with a non-string id makes version parsing fail inside routing.
+  const service = await modelServer("success", { extraModel: true });
+  const h = commandHarness(service);
+  const registry = h.context.modelRegistry;
+  const listed = registry.getAvailable.bind(registry);
+  registry.getAvailable = () => [...listed(), { provider: "broken", id: 42, reasoning: false, input: ["text"], contextWindow: 1e6, maxTokens: 1, cost: { input: 0, output: 0 } }];
+  try {
+    const thrown = await manage(h, { action: "start", name: "thrown", purpose: "list files" });
+    assert.equal(thrown.model, "mini-fixture/fixture", "parent model after a routing error");
+    assert.equal(thrown.tier, undefined);
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "done");
+  } finally { await h.close(); }
+
+  // Nothing fits: every model is denied, so routing finds no pick.
+  const denied = commandHarness(await modelServer("success", { extraModel: true }));
+  try {
+    writeFileSync(join(denied.agentDir, "mini-agents-models.json"), JSON.stringify({ deny: ["*"] }));
+    const none = await manage(denied, { action: "start", name: "none", purpose: "debug the crash" });
+    assert.equal(none.model, "mini-fixture/fixture");
+    assert.equal(none.tier, undefined);
+    await waitFor(() => denied.reports.length === 1);
+  } finally { await denied.close(); }
+});
+
+test("deny command lists blocks, reports matches, and edits only the deny list", async () => {
+  const h = commandHarness(await modelServer("success", { extraModel: true }));
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    await command(h, "deny");
+    assert.match(h.notifications.at(-1).message, /Blocked: none\nAlways blocked: Sonnet 5\.5/);
+    await command(h, "deny add *-pro*");
+    assert.match(h.notifications.at(-1).message, /Matches now: mini-fixture\/fixture-pro/);
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*"]);
+    await command(h, "deny add *nothing*, *zzz* ");
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*nothing*", "*zzz*"]);
+    await command(h, "deny remove *zzz* *absent*");
+    assert.match(h.notifications.at(-1).message, /Not in saved blocks: \*absent\*/);
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*nothing*"]);
+    await command(h, "deny bogus");
+    assert.match(h.notifications.at(-1).message, /^Usage: \/mini-agents deny/);
+    await command(h, "deny clear");
+    assert.deepEqual(extension.readSettings(settingsPath).deny, []);
+  } finally { await h.close(); }
+});
+
+test("model menu's auto entry clears the saved model so routing applies", async () => {
+  const h = commandHarness(await modelServer("success", { extraModel: true }), { menuQuery: "auto" });
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    writeFileSync(settingsPath, JSON.stringify({ model: "mini-fixture/fixture" }));
+    await command(h, "model");
+    assert.deepEqual(extension.readDefaults(settingsPath), {});
+    assert.equal(h.notifications.at(-1).message, "Mini-agent model: auto (by purpose)");
+  } finally { await h.close(); }
 });
