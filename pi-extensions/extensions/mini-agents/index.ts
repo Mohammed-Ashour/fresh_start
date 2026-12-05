@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-tui";
 
 import { readGithubData, readGithubPr, readPrFile, type PrSnapshot } from "./github.ts";
-import { keyOf, matchesAny, parseSettings, pickModel, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
+import { alwaysDenied, keyOf, matchesAny, parseSettings, pickModel, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
 
 type State = "starting" | "running" | "done" | "failed" | "cancelled";
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -654,10 +654,20 @@ export default function miniAgents(pi: ExtensionAPI): void {
     } else if (params.tools) throw new Error("tools selects parent capabilities and requires readOnly: false.");
     const available = ctx.modelRegistry.getAvailable();
     // Precedence: explicit model > saved default > purpose routing > parent model > first available.
-    const modelId = params.model || readDefaults(configPath).model;
+    // A broken settings file must not stop agents: warn and ignore the saved model.
+    let savedModel: string | undefined;
+    try { savedModel = readDefaults(configPath).model; } catch (error) {
+      uiContext?.ui.notify(`mini-agents: ignoring ${configPath}: ${error instanceof Error ? error.message : String(error)}`, "warning");
+    }
+    const modelId = params.model || savedModel;
     const conversation = params.context ? conversationText(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages) : undefined;
     const routed = modelId ? undefined : routeByPurpose(purpose, available, ctx.model, conversation);
-    const model = modelId ? available.find((candidate) => `${candidate.provider}/${candidate.id}` === modelId) : routed?.model || ctx.model || available[0];
+    let model = modelId ? available.find((candidate) => `${candidate.provider}/${candidate.id}` === modelId) : routed?.model || ctx.model || available[0];
+    // Sonnet 5.5 is never used, whichever way it was chosen.
+    if (model && alwaysDenied(model)) {
+      if (modelId) throw new Error(`${modelId} is blocked: Sonnet 5.5 is never used. Pick another model.`);
+      model = available.find((candidate) => !alwaysDenied(candidate));
+    }
     if (!model) throw new Error(`Model ${modelId || "default"} is unavailable. Use /mini-agents model or specify an available model.`);
     const cwd = ctx.cwd;
     mkdirSync(join(getAgentDir(), "mini-agents-runs"), { recursive: true, mode: 0o700 });
@@ -853,7 +863,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
         if (command === "list") { ctx.ui.notify([...runs.values()].map((run) => `#${run.id} ${run.job.name} · ${run.job.state} · ${run.task}${run.job.question ? ` · Question: ${run.job.question.text}` : ""}`).join("\n") || "No mini-agents yet.", "info"); return; }
         if (command === "model") {
           const models = ctx.modelRegistry.getAvailable();
-          const items = [{ value: AUTO_MODEL, label: "auto (by purpose)" }, ...models.map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` }))];
+          const items = [{ value: AUTO_MODEL, label: "auto (by purpose)" }, ...models.filter((model) => !alwaysDenied(model)).map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` }))];
           const selected = await ctx.ui.custom<string | undefined>((tui, theme, _keys, done) => createSearchMenu("Mini-agent model", items, theme, done, () => tui.requestRender()));
           if (selected === AUTO_MODEL) { saveDefault(configPath, undefined); ctx.ui.notify("Mini-agent model: auto (by purpose)", "info"); }
           else if (selected) { saveDefault(configPath, selected); ctx.ui.notify(`Mini-agent model: ${selected}`, "info"); }

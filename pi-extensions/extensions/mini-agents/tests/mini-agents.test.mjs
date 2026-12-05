@@ -826,6 +826,23 @@ test("routing never blocks a start: a throw or no fitting model uses the parent 
   } finally { await denied.close(); }
 });
 
+test("a broken settings file and Sonnet 5.5 never break or leak into a start", async () => {
+  const h = commandHarness(await modelServer("success", { extraModel: true }));
+  try {
+    // Unparseable settings: the start proceeds (routing defaults), nothing is thrown.
+    writeFileSync(join(h.agentDir, "mini-agents-models.json"), "{ not json");
+    const started = await manage(h, { action: "start", name: "ok", purpose: "list the files in src" });
+    assert.ok(started.model);
+    await waitFor(() => h.reports.length === 1);
+    // An explicit Sonnet 5.5 request is refused, in any spelling.
+    const registry = h.context.modelRegistry;
+    const listed = registry.getAvailable.bind(registry);
+    const sonnet = { ...listed()[0], id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5" };
+    registry.getAvailable = () => [...listed(), sonnet];
+    await assert.rejects(() => h.registeredTools.get("mini_agents").execute("manage", { action: "start", name: "s", purpose: "x", model: `${sonnet.provider}/claude-sonnet-5.5` }, undefined, undefined, h.context), /Sonnet 5\.5 is never used/);
+  } finally { await h.close(); }
+});
+
 test("deny command lists blocks, reports matches, and edits only the deny list", async () => {
   const h = commandHarness(await modelServer("success", { extraModel: true }));
   const settingsPath = join(h.agentDir, "mini-agents-models.json");

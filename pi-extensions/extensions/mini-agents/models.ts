@@ -257,9 +257,9 @@ export interface Route { model: ModelInfo; tier: Tier; thinking: Thinking; reaso
 export function pickModel(input: RouteInput): Route | undefined {
   const { purpose, models, parent, contextTokens, settings } = input;
   const chat = models.filter((m) => m.type === undefined || m.type === "chat");
-  const required = contextTokens + RESERVE_TOKENS;
+  // Leave room for what the child adds (prompt, skills, files it reads): it can't compact.
   const candidates = frontier(chat).filter((m) =>
-    m.contextWindow >= required &&
+    m.contextWindow >= contextTokens + Math.max(RESERVE_TOKENS, m.contextWindow / 4) &&
     !alwaysDenied(m) && !matchesAny(m, settings.deny) &&
     (settings.includeFree || !isFreeTier(m, chat)));
   if (candidates.length === 0) return undefined;

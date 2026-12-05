@@ -69,7 +69,7 @@ Each agent's model comes from the first of these that applies:
 3. purpose routing, when `routing` is on
 4. the parent session's model
 
-Routing picks a model and thinking level from the purpose text. Lookups and listings get a cheap, low-thinking model. Reviews, debugging and refactors get a strong, high-thinking one. It only uses the newest version of each model family, and it stays on the parent's provider when that provider has a fitting model. Routing never fails a start: any error or no pick uses the parent model. Start results and `status` include `model`, `tier` and `thinking`.
+Routing picks a model and thinking level from the purpose text. Lookups and listings get a cheap, low-thinking model. Reviews, debugging and refactors get a strong, high-thinking one. It only uses the newest version of each model family, and it stays on the parent's provider when that provider has a fitting model. Routing never fails a start: any error or no pick uses the parent model. A settings file that can't be read is ignored with a warning. A model needs room for the conversation plus a quarter of its window (at least 16K) for what the child adds. Start results and `status` include `model`, `tier` and `thinking`.
 
 Settings live in `~/.pi/agent/mini-agents-models.json` next to the saved `model`. Missing or invalid values fall back to defaults, and a file that is not valid JSON is never overwritten.
 
@@ -81,7 +81,9 @@ Settings live in `~/.pi/agent/mini-agents-models.json` next to the saved `model`
 | `includeFree` | `false` | Allow zero-priced models from providers that also sell priced ones |
 | `thinking` | `{"fast":"low","default":"medium","strong":"high"}` | Thinking level per tier |
 
-Sonnet 5.5 is always blocked for routing, in any spelling, and cannot be removed. `deny` blocks only routing. An explicit or saved model is used as chosen. Blocking the newest version of a family never falls back to an older one.
+Sonnet 5.5 is never used, in any spelling: routing skips it, the model menu hides it, an explicit request for it is refused, and a parent on Sonnet 5.5 falls back to another model. That block can't be removed. `deny` blocks only routing; an explicit or saved model is used as chosen. Blocking the newest version of a family never falls back to an older one.
+
+This replaces the earlier `auto-mode` extension. `setup.sh` removes an installed copy. Its `~/.pi/agent/auto-mode.json` and `auto-mode-stats.json` are no longer read; re-add any blocks with `/mini-agents deny add`.
 
 ```text
 /mini-agents deny                         list blocks and the built-in Sonnet 5.5 block

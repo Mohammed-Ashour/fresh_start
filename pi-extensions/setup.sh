@@ -266,6 +266,14 @@ else
     echo "${BOLD}Pi extensions${NC} → $TARGET"
 fi
 echo
+
+# Extensions replaced by others. An old copy would keep loading next to its replacement.
+RETIRED=(auto-mode)
+for name in "${RETIRED[@]}"; do
+    [[ -e "$TARGET/$name" ]] || continue
+    [[ "$DRY_RUN" == false ]] && rm -rf "${TARGET:?}/$name"
+    row "${YELLOW}-${NC}" "$name" "$YELLOW" "$([[ "$DRY_RUN" == true ]] && echo "would remove" || echo removed)" "retired; replaced by latest-model and mini-agents routing"
+done
 [[ "$DRY_RUN" == false ]] && mkdir -p "$TARGET"
 
 installed=0; updated=0; overwritten=0; current=0; kept=0
