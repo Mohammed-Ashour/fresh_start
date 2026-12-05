@@ -244,9 +244,16 @@ export interface RouteInput {
   /** Estimated tokens the agent's prompt will hold. */
   contextTokens: number;
   settings: ModelSettings;
+  /** Pick for this tier instead of the purpose's tier (used when escalating a failed or unsure run). */
+  forceTier?: Tier;
 }
 
 export interface Route { model: ModelInfo; tier: Tier; thinking: Thinking; reason: string }
+
+/** The next tier up for escalation. Strong has none. */
+export function nextTier(tier: Tier): Tier | undefined {
+  return tier === "fast" ? "default" : tier === "default" ? "strong" : undefined;
+}
 
 /**
  * Model and thinking level for one agent purpose. Ranks the newest frontier
@@ -255,7 +262,7 @@ export interface Route { model: ModelInfo; tier: Tier; thinking: Thinking; reaso
  * when nothing qualifies.
  */
 export function pickModel(input: RouteInput): Route | undefined {
-  const { purpose, models, parent, contextTokens, settings } = input;
+  const { purpose, models, parent, contextTokens, settings, forceTier } = input;
   const chat = models.filter((m) => m.type === undefined || m.type === "chat");
   // Leave room for what the child adds (prompt, skills, files it reads): it can't compact.
   const candidates = frontier(chat).filter((m) =>
@@ -267,7 +274,8 @@ export function pickModel(input: RouteInput): Route | undefined {
   const sameProvider = parent ? candidates.filter((m) => m.provider === parent.provider) : [];
   const pool = sameProvider.length > 0 ? sameProvider : candidates;
   const need = classify(purpose);
-  const target = TARGETS[settings.budget][need.tier];
+  const tier = forceTier ?? need.tier;
+  const target = TARGETS[settings.budget][tier];
   const ranked = rank(pool);
   // Ascending order and `<=`: on a tie the stronger model wins.
   let best = ranked[0];
@@ -276,7 +284,7 @@ export function pickModel(input: RouteInput): Route | undefined {
     const d = Math.abs(r.percentile - target);
     if (d <= gap) { best = r; gap = d; }
   }
-  const reasons = [need.reason, `${settings.budget} budget`];
+  const reasons = [forceTier ? `escalated to ${forceTier}` : need.reason, `${settings.budget} budget`];
   if (parent && sameProvider.length === 0) reasons.push(`no fitting ${parent.provider} model, leaving provider`);
-  return { model: best.model, tier: need.tier, thinking: settings.thinking[need.tier], reason: reasons.join("; ") };
+  return { model: best.model, tier, thinking: settings.thinking[tier], reason: reasons.join("; ") };
 }

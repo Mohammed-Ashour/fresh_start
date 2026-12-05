@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 const {
   alwaysDenied, classify, compareCapability, DEFAULT_SETTINGS, dominates, frontier, globToRegExp, isFreeTier,
-  latestPerFamily, matchesAny, parseSettings, parseVersion, pickModel, rank, compareVersion,
+  latestPerFamily, matchesAny, nextTier, parseSettings, parseVersion, pickModel, rank, compareVersion,
 } = await import("../models.ts");
 
 const m = (provider, id, o = {}) => ({
@@ -202,4 +202,18 @@ test("settings parse leniently: bad values fall back to defaults and never throw
   assert.deepEqual(good.deny, ["*luna*"]);
   assert.equal(good.budget, "max");
   assert.equal(good.includeFree, true);
+});
+
+test("pickModel: a forced tier picks that tier's model, and nextTier climbs fast to default to strong", () => {
+  const purpose = "list the files in src";
+  const fast = route(purpose);
+  assert.equal(fast.tier, "fast");
+  const forced = route(purpose, catalog, { forceTier: "default" });
+  assert.equal(forced.tier, "default");
+  assert.equal(forced.thinking, settings().thinking.default);
+  assert.match(forced.reason, /escalated to default/);
+  assert.notEqual(`${forced.model.provider}/${forced.model.id}`, `${fast.model.provider}/${fast.model.id}`);
+  assert.equal(nextTier("fast"), "default");
+  assert.equal(nextTier("default"), "strong");
+  assert.equal(nextTier("strong"), undefined);
 });
