@@ -35,7 +35,7 @@ Above the editor, each live agent and each agent that finished in the last five 
 ◐ #2 review · gpt-6.2-sol · high · 1m12s · ↓38K · $0.21 · reading parser.ts
 ```
 
-The glyph shows state: a spinner while running, `✓` done, `✗` failed, `■` cancelled, `?` waiting for a reply. Colors come from the theme: the model takes its tier color, and the thinking level uses the theme's thinking colors. `↓38K` is the agent's cumulative output tokens across completed responses; input and cache tokens are not counted. Cost comes from the provider's reported cost, and it is hidden when unknown or zero. With more than one agent, a `total` line follows. Lines are cut to the terminal width, and the activity shortens first. The widget never takes more than a third of the terminal height (at least one line). When agents don't fit, the last line reads `+k more · alt+m`.
+The glyph shows state: a spinner while running, `✓` done, `✗` failed, `■` cancelled, `?` waiting for a reply. Colors come from the theme: the model takes its tier color, and the thinking level uses the theme's thinking colors. `↓38K` is the agent's cumulative output tokens across completed responses; input and cache tokens are not counted. Cost comes from the provider's reported cost, and it is hidden when unknown or zero. A finished agent shows its stated `confidence high|medium|low`. An agent retried on a stronger model shows `↻` before that model (see Model selection). With more than one agent, a `total` line follows. Lines are cut to the terminal width, and the activity shortens first. The widget never takes more than a third of the terminal height (at least one line). When agents don't fit, the last line reads `+k more · alt+m`.
 
 - `/mini-agents` with no arguments always opens the dashboard, even with no agents yet. `Alt+M` opens it from anywhere. Live agents come first. `↑`/`↓` select, `Enter` opens the full log, `m` sends a message, `r` replies to a pending question, `s` stops the selected agent, `x` stops all active agents after confirmation, and `Esc` or `q` closes it. The footer lists only the keys that apply to the selected agent. `r` appears only when it has a question, and `s` only while it is running or waiting. Pressing a key that does not apply shows a short notice. `m` on an agent that cannot take messages shows the reason at once without opening the input. Actions return to the dashboard on the same agent. Start agents with `/mini-agents name: purpose`.
 - `Alt+M` needs Option treated as Meta on macOS. In Terminal.app, enable Settings > Profiles > Keyboard > "Use Option as Meta key". In iTerm2, set Settings > Profiles > Keys > Left Option key to `Esc+`. Otherwise Option+M types `µ`.
@@ -50,7 +50,7 @@ The glyph shows state: a spinner while running, `✓` done, `✗` failed, `■` 
 
 The widget and dashboard never take keyboard input unless the dashboard or a panel is open. They update about once a second while agents run. Outside the terminal UI (print or RPC mode) they are not shown.
 
-Results and questions appear in the parent chat without triggering a model turn. Each result leads with a one-line header, such as `✓ #2 review · 1m40s · ↓52K · $0.31 · gpt-6.2-sol`, and `✗` for failures. The main model can poll `status` or `list` on its next turn. Completed agents retain their conversation until stopped, the parent closes, or 50 newer agents finish. Failed or stopped agents cannot resume; start another one. Agents dropped this way are reported as unknown IDs by `status`; their report files remain on disk.
+Results and questions appear in the parent chat without triggering a model turn. Each result leads with a one-line header, such as `✓ #2 review · 1m40s · ↓52K · $0.31 · gpt-6.2-sol · confidence high`, and `✗` for failures. Under it comes the child's answer, trimmed to about 1,500 characters at a paragraph or line break; when trimmed it ends with `…full report: <path>`. The full report stays in `results.md`. The main model can call `wait` or `status`. Completed agents retain their conversation until stopped, the parent closes, or 50 newer agents finish. Failed or stopped agents cannot resume; start another one. Agents dropped this way are reported as unknown IDs by `status`; their report files remain on disk.
 
 ## Model tool
 
@@ -58,6 +58,8 @@ One model-only tool, `mini_agents`, supports:
 
 ```json
 {"action":"start","name":"coverage","purpose":"Check parser scenario coverage","context":true}
+{"action":"start","agents":[{"name":"docs","purpose":"Check README claims"},{"name":"tests","purpose":"List test gaps"}]}
+{"action":"wait","ids":[1,2],"timeoutSeconds":600}
 {"action":"start","name":"builder","purpose":"Add parser tests","readOnly":false,"tools":["read","edit","write","bash"]}
 {"action":"list"}
 {"action":"status","id":1}
@@ -65,7 +67,9 @@ One model-only tool, `mini_agents`, supports:
 {"action":"stop","id":1}
 ```
 
-Start returns an ID immediately. Optional `model` is a `provider/model-id`, and without it the model is chosen as described in Model selection; `web` and `pr` correspond to command flags. `tools` limits parent-proxied tools and requires `readOnly: false`. Fixed read-only helpers, web tools when requested, and `ask_user` remain available. Start, list and status include the model, `tier` (when routed), `thinking`, purpose, state, activity, question, `tokens` (cumulative output tokens, not input or cache), `cost`, bounded output, recent log lines and report path.
+Start returns IDs immediately. `agents` starts up to six at once; every entry is validated before any starts, and at most one may be writable. Optional `model` is a `provider/model-id`, and without it the model is chosen as described in Model selection; `web` and `pr` correspond to command flags. `tools` limits parent-proxied tools and requires `readOnly: false`. Fixed read-only helpers, web tools when requested, and `ask_user` remain available. Start, list and status include the model, `tier` (when routed), `thinking`, purpose, state, `tokens` (cumulative output tokens, not input or cache), `cost`, `confidence`, `escalatedFrom` when retried, a bounded `summary` (status), recent log lines and report path.
+
+`wait` takes `ids` (default: running agents this model started) and `timeoutSeconds` (default 600, max 1800). It returns when every listed agent has finished (done, failed or cancelled), when one asks a question, or at the timeout, and gives each agent's compact result: `id`, `name`, `state`, `model`, `tier`, `tokens`, `cost`, `confidence`, `summary`, `question` when asked, and `reportPath`. Use `wait` rather than polling `status`. Esc cancels only the wait; the agents keep running. Side research, reviews and broad searches are good candidates for agents, since the parent only reads their short results.
 
 Model-created writable agents use the tool call's checked parent executor directly. Manual writable startup queues a main-session call to the same tool with a stored, one-use token. Enable `mini_agents` in the parent tool configuration. Queued startup is visible and cancellable, and expires after one minute. Children cannot call this model-only management tool or recursively delegate through the nested executor.
 
@@ -89,6 +93,8 @@ Settings live in `~/.pi/agent/mini-agents-models.json` next to the saved `model`
 | `budget` | `"balanced"` | `"frugal"`, `"balanced"` or `"max"`: how far up the model range each tier goes |
 | `includeFree` | `false` | Allow zero-priced models from providers that also sell priced ones |
 | `thinking` | `{"fast":"low","default":"medium","strong":"high"}` | Thinking level per tier |
+
+A routed, read-only agent that fails, or finishes with `Confidence: low`, is retried once on the next tier up (fast, then default, then strong; strong is not retried). The retry reuses the purpose and the same run: same ID, with its tokens and cost added together. It never picks the model that just failed. Writers and agents with an explicit or saved model never retry. The result notes `escalated from <model>`, and the widget shows `↻` before the new model.
 
 Sonnet 5.5 is never used, in any spelling: routing skips it, the model menu hides it, an explicit request for it is refused, and a parent on Sonnet 5.5 falls back to another model. That block can't be removed. `deny` blocks only routing; an explicit or saved model is used as chosen. Blocking the newest version of a family never falls back to an older one.
 
@@ -116,7 +122,7 @@ PR snapshots use authenticated `gh`, without checking out or fetching refs. `pr_
 
 Reports and logs live under `~/.pi/agent/mini-agents-runs/`; model settings use `~/.pi/agent/mini-agents-models.json`. Follow-ups update that agent's report and append to its bounded log. Only the last 500 log entries are retained. The session keeps at most the 50 most recent finished agents; running agents and agents with a pending question are never dropped. Delete old run directories manually.
 
-Each execution times out after 30 minutes, including question waiting. Idle completed agents do not time out. Reload, session switch and shutdown close all children, invalidate queued tokens and suppress cross-session results. Live handles and IDs are session-local and are not restored after reload. Child token costs are not added to the parent's totals.
+Each execution times out after 30 minutes, including question waiting and an escalated retry. Idle completed agents do not time out. Reload, session switch and shutdown close all children, invalidate queued tokens and suppress cross-session results. Live handles and IDs are session-local and are not restored after reload. Child token costs are not added to the parent's totals.
 
 ## Test
 
