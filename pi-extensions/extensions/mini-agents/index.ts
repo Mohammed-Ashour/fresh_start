@@ -15,8 +15,8 @@ import {
 
 type Settings = ReturnType<ExtensionAPI["getSettings"]>;
 import {
-  fuzzyFilter, Input, Key, matchesKey, SelectList, truncateToWidth, wrapTextWithAnsi,
-  type AutocompleteItem, type Component, type Focusable, type SelectItem, type TUI,
+  fuzzyFilter, Input, Key, matchesKey, SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi,
+  type AutocompleteItem, type Component, type Focusable, type OverlayOptions, type SelectItem, type TUI,
 } from "@earendil-works/pi-tui";
 
 import { readGithubData, readGithubPr, readPrFile, type PrSnapshot } from "./github.ts";
@@ -24,6 +24,8 @@ import { alwaysDenied, keyOf, matchesAny, parseSettings, pickModel, type ModelIn
 
 type State = "starting" | "running" | "done" | "failed" | "cancelled";
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+type ThemeColor = Parameters<Theme["fg"]>[0];
+type Paint = (color: ThemeColor, text: string) => string;
 interface Defaults { model?: string }
 export interface AgentOptions {
   readOnly?: boolean;
@@ -47,6 +49,9 @@ export interface Job {
   log: string[];
   draft: string;
   inbox: string[];
+  /** Tokens (input + output + cache read + cache write) and cost, summed over completed model responses. */
+  tokens: number;
+  cost: number;
   session?: AgentSession;
   question?: { text: string; answer: (text: string) => void };
 }
@@ -65,6 +70,8 @@ interface Run {
   context: ExtensionContext;
   directory: string;
   started: number;
+  /** Set once the run leaves starting/running; cleared when a follow-up restarts it. */
+  ended?: number;
   controller: AbortController;
   done?: Promise<void>;
 }
@@ -75,6 +82,23 @@ export const runLimitMs = (): number => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : RUN_LIMIT_MS;
 };
 const ICON: Record<State, string> = { starting: "○", running: "●", done: "✓", failed: "✗", cancelled: "■" };
+const SPINNER = ["◐", "◓", "◑", "◒"];
+const STATE_COLOR: Record<State, ThemeColor> = { starting: "accent", running: "accent", done: "success", failed: "error", cancelled: "muted" };
+const TIER_COLOR: Record<Tier, ThemeColor> = { fast: "success", default: "accent", strong: "warning" };
+const THINKING_COLOR: Record<ThinkingLevel, ThemeColor> = {
+  off: "thinkingOff", minimal: "thinkingMinimal", low: "thinkingLow", medium: "thinkingMedium",
+  high: "thinkingHigh", xhigh: "thinkingXhigh", max: "thinkingMax",
+};
+/** Verbs for the activity text shown while a tool runs, e.g. `reading parser.ts`. */
+const TOOL_VERB: Record<string, string> = {
+  read: "reading", grep: "searching", find: "finding", ls: "listing", write: "writing", edit: "editing",
+  bash: "running", git_changes: "reading git changes", github_data: "reading GitHub", pr_file: "reading PR file",
+  web_search: "searching web", fetch_content: "fetching", source_check: "checking sources",
+  get_search_content: "reading web results", web_enable: "enabling web", ask_user: "asking",
+};
+/** Widget shows live agents plus agents that finished within this window, at most this many. */
+const RECENT_MS = 5 * 60_000;
+const RECENT_LIMIT = 3;
 const LOG_LIMIT = 500;
 const CONTEXT_LIMIT = 60_000;
 const START_TOOL = "mini_agents";
@@ -83,7 +107,48 @@ const START_LIMIT_MS = 60_000;
 const AUTO_MODEL = "auto";
 
 export function makeJob(name: string, purpose: string): Job {
-  return { name, instructions: purpose, state: "starting", activity: "Preparing", output: "", log: [], draft: "", inbox: [] };
+  return { name, instructions: purpose, state: "starting", activity: "Preparing", output: "", log: [], draft: "", inbox: [], tokens: 0, cost: 0 };
+}
+
+/** Add one completed model response's usage. O(1); missing or non-numeric fields count as zero. */
+export function addUsage(job: Pick<Job, "tokens" | "cost">, usage: unknown): void {
+  if (!usage || typeof usage !== "object") return;
+  const count = (key: string): number => {
+    const value = Reflect.get(usage, key);
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  };
+  job.tokens += count("input") + count("output") + count("cacheRead") + count("cacheWrite");
+  const cost = Reflect.get(usage, "cost");
+  const total = cost && typeof cost === "object" ? Reflect.get(cost, "total") : undefined;
+  if (typeof total === "number" && Number.isFinite(total)) job.cost += total;
+}
+
+/** Short token count: 812, 4.2K, 38K, 1.2M. */
+export function compactTokens(tokens: number): string {
+  if (!(tokens >= 1000)) return String(Math.max(0, Math.round(tokens)));
+  if (tokens < 10_000) return `${(tokens / 1000).toFixed(1)}K`;
+  if (tokens < 999_500) return `${Math.round(tokens / 1000)}K`;
+  return `${(tokens / 1_000_000).toFixed(1)}M`;
+}
+
+/** Dollar cost with two decimals. Empty when the cost is zero or unknown. */
+export function formatCost(cost: number): string {
+  if (!(cost > 0)) return "";
+  return cost < 0.005 ? "<$0.01" : `$${cost.toFixed(2)}`;
+}
+
+/** What a run shows, copied out of the live run so rendering stays a pure function. */
+export interface AgentView {
+  id: number; name: string; state: State; activity: string; question?: string;
+  model: string; tier?: Tier; thinking: ThinkingLevel; elapsedMs: number; tokens: number; cost: number;
+}
+
+/** Name the activity for a tool call, e.g. `read` on `src/parser.ts` becomes `reading parser.ts`. */
+export function activityFor(tool: string, args: unknown): string {
+  const verb = TOOL_VERB[tool] ?? `using ${tool}`;
+  const target = args && typeof args === "object" ? Reflect.get(args, "path") ?? Reflect.get(args, "url") : undefined;
+  const label = typeof target === "string" && target ? target.split("/").filter(Boolean).pop() || target : "";
+  return progressText(label ? `${verb} ${label}` : verb).slice(0, 120);
 }
 
 /** Pull readable text out of message content: plain strings, text parts, and tool-call names. */
@@ -117,10 +182,10 @@ export function progressText(text: string): string {
     .replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** Format elapsed time as seconds or minutes and seconds. */
+/** Format elapsed time compactly, e.g. 59s or 3m12s. */
 export function elapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
 }
 
 /** Append one bounded log entry, dropping the oldest entries first. */
@@ -140,6 +205,124 @@ export function describeArgs(args: unknown): string {
 /** The job's log plus any text the model is still writing. */
 export function jobLog(job: Job): string[] {
   return job.draft ? [...job.log, ...job.draft.split("\n").map((line) => `│ ${line}`)] : job.log;
+}
+
+/** Snapshot one run for rendering. `now` only matters while the run is still live. */
+function agentView(run: Run, now: number): AgentView {
+  return {
+    id: run.id, name: progressText(run.job.name).slice(0, 80), state: run.job.state,
+    activity: progressText(run.job.activity), question: run.job.question ? progressText(run.job.question.text) : undefined,
+    model: run.model.id, tier: run.tier, thinking: run.thinking,
+    elapsedMs: (run.ended ?? now) - run.started, tokens: run.job.tokens, cost: run.job.cost,
+  };
+}
+
+/**
+ * One line per agent: `◐ #2 review · gpt-6.2-sol · high · 1m12s · 38K · $0.21 · reading parser.ts`.
+ * Fixed fields come first. The activity takes whatever room is left, and the result never exceeds width.
+ */
+export function agentLine(view: AgentView, width: number, paint: Paint): string {
+  const glyph = view.question ? "?" : view.state === "starting" || view.state === "running"
+    ? SPINNER[Math.floor(view.elapsedMs / 1000) % SPINNER.length]! : ICON[view.state];
+  const glyphColor: ThemeColor = view.question ? "warning" : STATE_COLOR[view.state];
+  const sep = paint("dim", " · ");
+  const parts = [
+    `${paint(glyphColor, glyph)} ${paint("accent", `#${view.id}`)} ${truncateToWidth(view.name, 24)}`,
+    paint(view.tier ? TIER_COLOR[view.tier] : "muted", view.model),
+    paint(THINKING_COLOR[view.thinking], view.thinking),
+    paint("muted", elapsed(view.elapsedMs)),
+  ];
+  if (view.tokens > 0) parts.push(paint("muted", compactTokens(view.tokens)));
+  const cost = formatCost(view.cost);
+  if (cost) parts.push(paint("muted", cost));
+  let line = parts.join(sep);
+  const room = width - visibleWidth(line) - visibleWidth(" · ");
+  const activity = view.question ? `? ${view.question}` : view.activity;
+  if (activity && room > 0) line += sep + paint(view.question ? "warning" : "muted", truncateToWidth(activity, room));
+  return truncateToWidth(line, width);
+}
+
+/** Combined totals when more than one agent ran. */
+export function totalLine(count: number, tokens: number, cost: number, width: number, paint: Paint): string {
+  const cents = formatCost(cost);
+  const parts = ["total", `${count} agents`, ...(tokens > 0 ? [compactTokens(tokens)] : []), ...(cents ? [cents] : [])];
+  return truncateToWidth(paint("muted", parts.join(" · ")), width);
+}
+
+/** The header that leads the completion notice. Plain text, no colors. */
+export function completionLine(view: AgentView): string {
+  const glyph = view.state === "done" ? "✓" : view.state === "failed" ? "✗" : "■";
+  const parts = [`${glyph} #${view.id} ${view.name}`, elapsed(view.elapsedMs)];
+  if (view.tokens > 0) parts.push(compactTokens(view.tokens));
+  const cost = formatCost(view.cost);
+  if (cost) parts.push(cost);
+  parts.push(view.model);
+  return parts.join(" · ");
+}
+
+export type DashboardAction = { kind: "log" | "message" | "reply" | "stop"; id: number } | { kind: "stopAll" };
+const DASHBOARD_HINT = "↑↓ select · Enter log · m message · r reply · s stop · x stop active · Esc close";
+
+/**
+ * Overlay listing every agent. Rows come from `rows()` at each render, so state stays live.
+ * Keys resolve to one DashboardAction and close the overlay; the caller acts and reopens it.
+ */
+export function createDashboard(options: {
+  rows: () => AgentView[]; selected?: number; tui: Pick<TUI, "requestRender"> & { terminal?: { rows: number } };
+  theme: Pick<Theme, "fg">; done: (action?: DashboardAction) => void;
+}): Component & { dispose(): void } {
+  const { rows, tui, theme } = options;
+  const paint: Paint = (color, text) => theme.fg(color, text);
+  let selected = options.selected;
+  let closed = false;
+  const timer = setInterval(() => tui.requestRender(), 1000);
+  const finish = (action?: DashboardAction): void => {
+    if (closed) return;
+    closed = true;
+    clearInterval(timer);
+    options.done(action);
+  };
+  const indexOf = (list: AgentView[]): number => Math.max(0, list.findIndex((view) => view.id === selected));
+  const height = (): number => Math.max(5, Math.floor((tui.terminal?.rows || 30) * 0.8) - 6);
+  return {
+    render(width: number): string[] {
+      const list = rows();
+      const index = indexOf(list);
+      const view = height();
+      const start = Math.min(Math.max(0, index - Math.floor(view / 2)), Math.max(0, list.length - view));
+      const active = list.filter((row) => row.state === "starting" || row.state === "running").length;
+      const tokens = list.reduce((sum, row) => sum + row.tokens, 0);
+      const cost = formatCost(list.reduce((sum, row) => sum + row.cost, 0));
+      const body = list.length
+        ? list.slice(start, start + view).map((row, offset) => {
+          const current = start + offset === index;
+          return `${current ? paint("accent", "› ") : "  "}${agentLine(row, Math.max(1, width - 2), paint)}`;
+        })
+        : [paint("muted", "No mini-agents yet. Start one with /mini-agents name: purpose.")];
+      return [
+        `${paint("accent", "Mini-agents")} ${paint("muted", `· ${active} active · ${list.length} total${tokens > 0 ? ` · ${compactTokens(tokens)}` : ""}${cost ? ` · ${cost}` : ""}`)}`,
+        ...body,
+        paint("muted", DASHBOARD_HINT),
+      ].map((line) => truncateToWidth(line, width));
+    },
+    handleInput(data: string): void {
+      const list = rows();
+      const index = indexOf(list);
+      const run = list[index];
+      if (matchesKey(data, Key.escape) || data === "q") { finish(); return; }
+      if (matchesKey(data, Key.up)) { if (run) selected = list[Math.max(0, index - 1)]!.id; }
+      else if (matchesKey(data, Key.down)) { if (run) selected = list[Math.min(list.length - 1, index + 1)]!.id; }
+      else if (data === "x") { if (list.length) finish({ kind: "stopAll" }); return; }
+      else if (!run) return;
+      else if (matchesKey(data, Key.enter)) finish({ kind: "log", id: run.id });
+      else if (data === "m") finish({ kind: "message", id: run.id });
+      else if (data === "r") { if (run.question) finish({ kind: "reply", id: run.id }); return; }
+      else if (data === "s") finish({ kind: "stop", id: run.id });
+      tui.requestRender();
+    },
+    invalidate(): void {},
+    dispose(): void { clearInterval(timer); },
+  };
 }
 
 /** Read-only, live-updating view of one job's log. Follows the tail until the user scrolls. */
@@ -416,8 +599,9 @@ export async function runJob(
     job.state = "running";
     job.activity = "Thinking";
     unsubscribe = session.subscribe((event) => {
+      const previous = job.activity;
       if (event.type === "tool_execution_start") {
-        job.activity = `Using ${event.toolName}`;
+        job.activity = activityFor(event.toolName, event.args);
         addLog(job, `→ ${event.toolName} ${describeArgs(event.args)}`);
       }
       if (event.type === "tool_execution_end") {
@@ -431,11 +615,15 @@ export async function runJob(
           job.draft += update.delta;
         } else if (update.type === "thinking_delta") job.activity = "Thinking";
       }
-      if (event.type === "message_end" && job.draft) {
-        for (const line of job.draft.split("\n")) addLog(job, `│ ${line}`);
-        job.draft = "";
+      if (event.type === "message_end") {
+        if (event.message.role === "assistant") addUsage(job, event.message.usage);
+        if (job.draft) {
+          for (const line of job.draft.split("\n")) addLog(job, `│ ${line}`);
+          job.draft = "";
+        }
       }
-      refresh();
+      // Text deltas arrive per token. Re-render only when the activity text changes.
+      if (event.type !== "message_update" || job.activity !== previous) refresh();
     });
     refresh();
     const workspace = resources.workspace || await workspaceContext(cwd);
@@ -533,6 +721,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
   const summary = (run: Run) => ({
     id: run.id, name: run.job.name, purpose: run.task, state: run.job.state,
     activity: run.job.activity, model: run.modelId, tier: run.tier, thinking: run.thinking, options: run.options, cwd: run.cwd,
+    tokens: run.job.tokens, cost: Math.round(run.job.cost * 1e4) / 1e4,
     question: run.job.question?.text, reportPath: join(run.directory, "results.md"),
   });
   function find(id?: number): Run {
@@ -543,12 +732,26 @@ export default function miniAgents(pi: ExtensionAPI): void {
   function refresh(): void {
     if (shuttingDown || uiContext?.mode !== "tui") return;
     const ctx = uiContext;
-    const visible = [...runs.values()].filter(active);
-    if (visible.length || peekTarget && active(peekTarget)) clock ??= setInterval(refresh, 1000);
+    const now = Date.now();
+    settle(now);
+    const all = [...runs.values()];
+    const recent = (run: Run): boolean => run.ended !== undefined && now - run.ended < RECENT_MS;
+    const shown = [
+      ...all.filter(active),
+      ...all.filter((run) => !active(run) && recent(run)).sort((a, b) => b.ended! - a.ended!).slice(0, RECENT_LIMIT),
+    ].map((run) => agentView(run, now));
+    const totalTokens = all.reduce((sum, run) => sum + run.job.tokens, 0);
+    const totalCost = all.reduce((sum, run) => sum + run.job.cost, 0);
+    // The clock runs only while something on screen can change: a live agent, a recent finish, or the peek panel.
+    if (all.some((run) => active(run) || recent(run)) || peekTarget && active(peekTarget)) clock ??= setInterval(refresh, 1000);
     else { clearInterval(clock); clock = undefined; }
-    ctx.ui.setWidget("mini-agents", visible.length ? (_tui, theme) => ({
-      render: (width: number) => visible.map((run) => truncateToWidth(
-        `${theme.fg("accent", ICON[run.job.state])} #${run.id} ${run.job.name} · ${progressText(run.task).slice(0, 55)} · ${elapsed(Date.now() - run.started)} · ${progressText(run.job.activity)}`, width)),
+    ctx.ui.setWidget("mini-agents", shown.length ? (_tui, theme) => ({
+      render: (width: number) => {
+        const paint: Paint = (color, text) => theme.fg(color, text);
+        const lines = shown.map((view) => agentLine(view, width, paint));
+        if (all.length > 1) lines.push(totalLine(all.length, totalTokens, totalCost, width, paint));
+        return lines;
+      },
       invalidate(): void {},
     }) : undefined);
     const run = peekTarget;
@@ -563,6 +766,18 @@ export default function miniAgents(pi: ExtensionAPI): void {
     }) : undefined);
   }
   function bindUI(ctx: ExtensionContext): void { uiContext = ctx; refresh(); }
+  /** Stamp when each finished run stopped, so its elapsed time stays fixed. */
+  function settle(now: number): void {
+    for (const run of runs.values()) if (run.ended === undefined && !active(run)) run.ended = now;
+  }
+  /** Live agents first, then the rest, most recently finished first. */
+  function dashboardRows(): AgentView[] {
+    const now = Date.now();
+    settle(now);
+    const all = [...runs.values()];
+    return [...all.filter(active), ...all.filter((run) => !active(run)).sort((a, b) => b.ended! - a.ended!)]
+      .map((run) => agentView(run, now));
+  }
   function ensureWriterAvailable(except?: Run): void {
     if ([...runs.values()].some((run) => run !== except && run.options.readOnly === false && active(run))) {
       throw new Error("A writable mini-agent is already active. Wait or stop it before starting another writer.");
@@ -603,7 +818,8 @@ export default function miniAgents(pi: ExtensionAPI): void {
     writeFileSync(join(run.directory, "agent.log"), `${jobLog(run.job).join("\n")}\n`, { mode: 0o600 });
     writeFileSync(reportPath, report, { mode: 0o600 });
     if (shuttingDown) return;
-    pi.sendMessage({ customType: "mini-agents-results", content: report, display: true,
+    run.ended ??= Date.now();
+    pi.sendMessage({ customType: "mini-agents-results", content: `${completionLine(agentView(run, run.ended))}\n\n${report}`, display: true,
       details: { ...summary(run), reportPath } }, { triggerTurn: false });
     uiContext?.ui.notify(`Mini-agent #${run.id} ${run.job.name}: ${run.job.state}. Results are in the conversation.`, run.job.state === "done" ? "info" : "warning");
     refresh();
@@ -613,6 +829,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
     run.job.activity = "Preparing";
     run.job.output = "";
     run.started = Date.now();
+    run.ended = undefined;
     run.done = execute(run, prompt).catch((error) => {
       run.job.state = "failed";
       run.job.activity = progressText(String(error));
@@ -802,7 +1019,38 @@ export default function miniAgents(pi: ExtensionAPI): void {
     const selection = await ctx.ui.select("Choose mini-agent", labels);
     return candidates[labels.indexOf(selection || "")];
   }
+  /** Overlay dashboard. Each key resolves to one action; the action runs, then the dashboard reopens on the same agent. */
+  const overlayOptions: { overlay: true; overlayOptions: OverlayOptions } = { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "center" } };
+  async function openDashboard(ctx: ExtensionContext, selected?: number): Promise<void> {
+    let current = selected;
+    for (;;) {
+      const action = await ctx.ui.custom<DashboardAction | undefined>((tui, theme, _keys, done) => createDashboard({
+        tui, theme, selected: current, rows: dashboardRows, done,
+      }), overlayOptions);
+      if (!action) return;
+      try {
+        if (action.kind === "stopAll") {
+          const live = [...runs.values()].filter(active);
+          if (!live.length) { ctx.ui.notify("No active mini-agents.", "info"); continue; }
+          if (await ctx.ui.confirm("Stop active mini-agents?", `Stops ${live.length} running. Cancellation does not undo edits.`)) for (const run of live) stop(run);
+          continue;
+        }
+        current = action.id;
+        const run = find(action.id);
+        if (action.kind === "stop") stop(run);
+        else if (action.kind === "log") {
+          await ctx.ui.custom<void>((tui, theme, _keys, done) => createPeekView(() => `#${run.id} ${run.job.name} · ${run.job.activity}`, run.job, tui, theme, done), overlayOptions);
+        } else {
+          if (action.kind === "reply" && !run.job.question) throw new Error("No question is waiting for this agent.");
+          const text = await ctx.ui.input(`${action.kind === "reply" ? "Reply to" : "Message"} #${run.id} ${run.job.name}`, run.job.question?.text);
+          if (text?.trim()) message(run, text);
+        }
+      } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
+    }
+  }
+
   const help = [
+    "/mini-agents                 dashboard of all agents (also Alt+M): ↑↓ select · Enter log · m message · r reply · s stop · x stop active",
     "/mini-agents [--write] [--web] [--pr] [--context] <name>: <purpose>",
     "/mini-agents list | model | deny [add|remove|clear] <globs> | help",
     "/mini-agents peek [id] | peek log [id] | peek close",
@@ -845,8 +1093,18 @@ export default function miniAgents(pi: ExtensionAPI): void {
     ].join("\n");
   }
 
+  // Alt+M is not bound by Pi's defaults (see docs/keybindings.md). Rebind with the keybindings file if needed.
+  pi.registerShortcut("alt+m", {
+    description: "Open the mini-agents dashboard",
+    handler: async (ctx) => {
+      if (ctx.mode !== "tui") return;
+      bindUI(ctx);
+      await openDashboard(ctx);
+    },
+  });
+
   pi.registerCommand("mini-agents", {
-    description: "Named background agents: start, list, peek, message, reply, stop, model, deny, help",
+    description: "Named background agents: dashboard (no args), start, list, peek, message, reply, stop, model, deny, help",
     getArgumentCompletions(prefix) {
       if (/\s/.test(prefix)) return null;
       const items = ["list", "peek", "message", "reply", "stop", "model", "deny", "help", "--context", "--write", "--web", "--pr"]
@@ -858,6 +1116,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
       bindUI(ctx);
       skills = ctx.getSystemPromptOptions().skills || [];
       try {
+        if (!args.trim()) { await openDashboard(ctx); return; }
         const [command, ...rest] = args.trim().split(/\s+/);
         if (command === "help") { ctx.ui.notify(help.join("\n"), "info"); return; }
         if (command === "list") { ctx.ui.notify([...runs.values()].map((run) => `#${run.id} ${run.job.name} · ${run.job.state} · ${run.task}${run.job.question ? ` · Question: ${run.job.question.text}` : ""}`).join("\n") || "No mini-agents yet.", "info"); return; }
@@ -887,9 +1146,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
           else { peekTarget = run; refresh(); }
           return;
         }
-        const input = args.trim() || await ctx.ui.input("Mini-agent name: purpose", "e.g. tests: check parser coverage");
-        if (!input) return;
-        const words = input.split(/\s+/);
+        const words = args.trim().split(/\s+/);
         const flags = new Set(words.filter((word) => ["--write", "--web", "--pr", "--context"].includes(word)));
         const request = words.filter((word) => !flags.has(word)).join(" ");
         const separator = request.indexOf(":");

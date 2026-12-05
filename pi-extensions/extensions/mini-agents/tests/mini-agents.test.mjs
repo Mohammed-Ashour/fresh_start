@@ -53,9 +53,9 @@ async function modelServer(mode = "success", { extraModel = false } = {}) {
     if (mode === "hang") return;
     if (mode === "error") { response.writeHead(400); response.end("fixture failure"); return; }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
-    const chunk = (delta, finish_reason = null) => `data: ${JSON.stringify({
+    const chunk = (delta, finish_reason = null, usage) => `data: ${JSON.stringify({
       id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture",
-      choices: [{ index: 0, delta, finish_reason }],
+      choices: [{ index: 0, delta, finish_reason }], ...(usage ? { usage } : {}),
     })}\n\n`;
     if (mode === "external" && requests.length === 1) {
       response.write(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "external-call", type: "function",
@@ -75,7 +75,8 @@ async function modelServer(mode = "success", { extraModel = false } = {}) {
       response.write(chunk({}, "tool_calls"));
     } else {
       response.write(chunk({ role: "assistant", content: "No actionable findings." }));
-      response.write(chunk({}, mode === "length" ? "length" : "stop"));
+      // Reported usage: 1000 prompt + 50 completion tokens per text response.
+      response.write(chunk({}, mode === "length" ? "length" : "stop", { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 }));
     }
     response.end("data: [DONE]\n\n");
   });
@@ -117,6 +118,10 @@ function commandHarness(service, options = {}) {
   symlinkSync(join(realAgentDir, "npm"), join(agentDir, "npm"));
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const commands = new Map();
+  const shortcuts = new Map();
+  const overlayKeys = [];
+  const inputs = [];
+  const inputAnswer = options.inputAnswer ?? "Follow-up from dashboard";
   const events = new Map();
   const reports = [];
   const questions = [];
@@ -179,6 +184,7 @@ function commandHarness(service, options = {}) {
       })().catch((error) => notifications.push({ message: String(error), level: "error" }));
     },
     on: (name, handler) => events.set(name, handler), registerCommand: (name, command) => commands.set(name, command),
+    registerShortcut: (key, shortcut) => shortcuts.set(key, shortcut),
     sendMessage: (message, options) => { (message.customType === "mini-agents-question" ? questions : reports).push(message); assert.equal(options.triggerTurn, false); },
   });
   const context = {
@@ -190,6 +196,7 @@ function commandHarness(service, options = {}) {
       confirm: async () => true,
       setStatus: () => {},
       select: async (title, options) => { selections.push({ title, options }); return "All"; },
+      input: async (title, placeholder) => { inputs.push({ title, placeholder }); return inputAnswer; },
       setWidget: (_key, factory) => {
         widgets.push(factory);
         if (!factory) return;
@@ -202,13 +209,16 @@ function commandHarness(service, options = {}) {
       },
       custom: async (factory, options) => {
         if (options?.overlay) {
+          const keys = overlayKeys.shift() ?? ["\x1b"];
           let closed = false;
-          const component = factory({ requestRender: () => {}, terminal: { rows: 20 } }, { fg: (_color, text) => text }, {}, () => { closed = true; });
+          let result;
+          const component = factory({ requestRender: () => {}, terminal: { rows: 20 } }, { fg: (_color, text) => text }, {},
+            (value) => { closed = true; result = value; });
           peeks.push(component.render(80));
-          component.handleInput("\x1b");
+          for (const key of keys) { if (closed) break; component.handleInput(key); }
           component.dispose();
-          assert.ok(closed, "Esc must close the peek view");
-          return;
+          assert.ok(closed, "The overlay must close with a key");
+          return result;
         }
         menuCount++;
         let component;
@@ -222,7 +232,7 @@ function commandHarness(service, options = {}) {
       },
     },
   };
-  return { commands, events, context, reports, questions, notifications, widgets, selections, peeks, agentDir,
+  return { commands, shortcuts, overlayKeys, inputs, events, context, reports, questions, notifications, widgets, selections, peeks, agentDir,
     registeredTools, startupMessages, parentCalls,
     set blocked(value) { blocked = value; },
     get parent() { return parent; },
@@ -264,7 +274,7 @@ test("progress text removes control sequences and flattens newlines", () => {
 test("elapsed time is compact", () => {
   assert.equal(extension.elapsed(-5), "0s");
   assert.equal(extension.elapsed(59_999), "59s");
-  assert.equal(extension.elapsed(192_000), "3m 12s");
+  assert.equal(extension.elapsed(192_000), "3m12s");
 });
 
 const items = (ids) => ids.map((id) => ({ value: id, label: id }));
@@ -872,5 +882,226 @@ test("model menu's auto entry clears the saved model so routing applies", async 
     await command(h, "model");
     assert.deepEqual(extension.readDefaults(settingsPath), {});
     assert.equal(h.notifications.at(-1).message, "Mini-agent model: auto (by purpose)");
+  } finally { await h.close(); }
+});
+
+const plain = (_color, text) => text;
+const agentView = (overrides = {}) => ({
+  id: 2, name: "review", state: "running", activity: "reading parser.ts", question: undefined,
+  model: "gpt-6.2-sol", tier: undefined, thinking: "high", elapsedMs: 72_000, tokens: 38_000, cost: 0.21, ...overrides,
+});
+
+test("usage sums completed responses and ignores missing or malformed fields", () => {
+  const job = extension.makeJob("cost", "Measure");
+  extension.addUsage(job, { input: 1000, output: 50, cacheRead: 200, cacheWrite: 10, cost: { total: 0.25 } });
+  extension.addUsage(job, { input: 5, output: "lots", cost: { total: 0.5 } });
+  for (const usage of [undefined, null, "text", {}, { cost: { total: Number.NaN } }]) extension.addUsage(job, usage);
+  assert.equal(job.tokens, 1265);
+  assert.equal(job.cost, 0.75);
+});
+
+test("compact token and cost formats stay short and hide zero or unknown cost", () => {
+  assert.deepEqual([0, 812, 1200, 38_400, 999_499, 999_500, 1_250_000].map(extension.compactTokens),
+    ["0", "812", "1.2K", "38K", "999K", "1.0M", "1.3M"]);
+  assert.deepEqual([0, Number.NaN, 0.001, 0.21, 1.5].map(extension.formatCost), ["", "", "<$0.01", "$0.21", "$1.50"]);
+});
+
+test("agent line reads state, model, thinking, time, tokens, cost and activity in order", () => {
+  assert.equal(extension.agentLine(agentView(), 200, plain),
+    "◐ #2 review · gpt-6.2-sol · high · 1m12s · 38K · $0.21 · reading parser.ts");
+  assert.equal(extension.agentLine(agentView({ state: "done", activity: "Finished", cost: 0, tokens: 0 }), 200, plain),
+    "✓ #2 review · gpt-6.2-sol · high · 1m12s · Finished");
+  assert.match(extension.agentLine(agentView({ state: "failed" }), 200, plain), /^✗ #2/);
+  assert.match(extension.agentLine(agentView({ state: "cancelled" }), 200, plain), /^■ #2/);
+  assert.equal(extension.agentLine(agentView({ question: "Which file?" }), 200, plain).split(" · ").at(-1), "? Which file?");
+  assert.match(extension.agentLine(agentView({ question: "Which file?" }), 200, plain), /^\? #2/);
+});
+
+test("agent line never exceeds the width and keeps identity when the activity is cut", () => {
+  const long = agentView({ activity: "searching for a very long pattern across the whole repository tree" });
+  for (let width = 1; width <= 120; width++) {
+    assert.ok(visibleWidth(extension.agentLine(long, width, plain)) <= width, `width ${width}`);
+  }
+  const narrow = extension.agentLine(long, 60, plain);
+  assert.match(narrow, /#2 review/);
+  assert.doesNotMatch(narrow, /repository tree/);
+});
+
+test("agent line colors tier, thinking level and state through the theme", () => {
+  const colorOf = (text, overrides) => {
+    const painted = [];
+    extension.agentLine(agentView(overrides), 200, (color, value) => { painted.push([color, value]); return value; });
+    return painted.find(([, value]) => value === text)?.[0];
+  };
+  assert.equal(colorOf("gpt-6.2-sol", { tier: "fast" }), "success");
+  assert.equal(colorOf("gpt-6.2-sol", { tier: "default" }), "accent");
+  assert.equal(colorOf("gpt-6.2-sol", { tier: "strong" }), "warning");
+  assert.equal(colorOf("gpt-6.2-sol", {}), "muted");
+  assert.equal(colorOf("low", { thinking: "low" }), "thinkingLow");
+  assert.equal(colorOf("high", { thinking: "high" }), "thinkingHigh");
+  assert.equal(colorOf("●", { state: "running" }) ?? colorOf("◐", { state: "running" }), "accent");
+  assert.equal(colorOf("✗", { state: "failed" }), "error");
+});
+
+test("totals and completion headers use the widget's field order", () => {
+  assert.equal(extension.totalLine(3, 38_000, 0.52, 80, plain), "total · 3 agents · 38K · $0.52");
+  assert.equal(extension.totalLine(2, 0, 0, 80, plain), "total · 2 agents");
+  assert.equal(extension.completionLine(agentView({ state: "done", elapsedMs: 100_000, tokens: 52_000, cost: 0.31 })),
+    "✓ #2 review · 1m40s · 52K · $0.31 · gpt-6.2-sol");
+  assert.equal(extension.completionLine(agentView({ state: "failed", elapsedMs: 100_000, tokens: 52_000, cost: 0 })),
+    "✗ #2 review · 1m40s · 52K · gpt-6.2-sol");
+});
+
+test("tool activity names its verb and target only", () => {
+  assert.equal(extension.activityFor("read", { path: "src/parser.ts" }), "reading parser.ts");
+  assert.equal(extension.activityFor("bash", { command: "npm test" }), "running");
+  assert.equal(extension.activityFor("custom_tool", {}), "using custom_tool");
+});
+
+test("dashboard keys select by agent and resolve one action; Esc and q close", () => {
+  const rows = [
+    agentView({ id: 1, name: "first", state: "done", elapsedMs: 5000, tokens: 0, cost: 0, activity: "Finished" }),
+    agentView({ id: 2, name: "second", question: "Which file?" }),
+    agentView({ id: 3, name: "third", state: "failed", tokens: 0, cost: 0 }),
+  ];
+  const open = (selected) => {
+    const actions = [];
+    const component = extension.createDashboard({ rows: () => rows, selected, tui: { requestRender: () => {}, terminal: { rows: 30 } },
+      theme: { fg: (_color, text) => text }, done: (action) => actions.push(action ?? "closed") });
+    return { component, actions, press: (...keys) => keys.forEach((key) => component.handleInput(key)) };
+  };
+  const cases = [
+    [1, ["\x1b[B", "\r"], [{ kind: "log", id: 2 }]],
+    [1, ["m"], [{ kind: "message", id: 1 }]],
+    [1, ["r"], []],
+    [1, ["\x1b[B", "r"], [{ kind: "reply", id: 2 }]],
+    [1, ["\x1b[B", "\x1b[B", "s"], [{ kind: "stop", id: 3 }]],
+    [1, ["x"], [{ kind: "stopAll" }]],
+    [1, ["\x1b[A", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r"], [{ kind: "log", id: 3 }]],
+    [1, ["q"], ["closed"]],
+    [1, ["\x1b"], ["closed"]],
+  ];
+  for (const [selected, keys, expected] of cases) {
+    const dashboard = open(selected);
+    dashboard.press(...keys);
+    assert.deepEqual(dashboard.actions, expected, JSON.stringify(keys));
+    dashboard.component.dispose();
+  }
+});
+
+test("dashboard keeps its selection on the same agent when the list reorders, and stays empty-safe", () => {
+  let order = [agentView({ id: 1 }), agentView({ id: 2 })];
+  const actions = [];
+  const component = extension.createDashboard({ rows: () => order, selected: 2, tui: { requestRender: () => {} },
+    theme: { fg: (_color, text) => text }, done: (action) => actions.push(action) });
+  order = [agentView({ id: 2 }), agentView({ id: 1 })];
+  component.handleInput("\r");
+  assert.deepEqual(actions, [{ kind: "log", id: 2 }]);
+  component.dispose();
+
+  const empty = [];
+  const idle = extension.createDashboard({ rows: () => [], tui: { requestRender: () => {} },
+    theme: { fg: (_color, text) => text }, done: (action) => empty.push(action ?? "closed") });
+  idle.handleInput("x"); idle.handleInput("\r"); idle.handleInput("m");
+  assert.deepEqual(empty, []);
+  assert.match(idle.render(60).join("\n"), /No mini-agents yet/);
+  idle.handleInput("\x1b");
+  assert.deepEqual(empty, ["closed"]);
+});
+
+test("dashboard renders within width and windows long lists around the selection", () => {
+  const rows = Array.from({ length: 40 }, (_unused, index) => agentView({ id: index + 1, name: `agent-${index + 1}`, state: "done", tokens: 0, cost: 0 }));
+  const component = extension.createDashboard({ rows: () => rows, selected: 35, tui: { requestRender: () => {}, terminal: { rows: 30 } },
+    theme: { fg: (_color, text) => text }, done: () => {} });
+  const lines = component.render(80);
+  assert.equal(lines.length, 20);
+  assert.match(lines.join("\n"), /› .*#35 agent-35/);
+  for (let width = 8; width <= 100; width += 7) {
+    for (const line of component.render(width)) assert.ok(visibleWidth(line) <= width);
+  }
+  component.dispose();
+});
+
+test("alt+m and bare /mini-agents open the dashboard; print mode opens nothing", async () => {
+  const service = await modelServer("hang");
+  const h = commandHarness(service);
+  try {
+    assert.ok(h.shortcuts.has("alt+m"));
+    await manage(h, { action: "start", name: "coverage", purpose: "Inspect parser tests" });
+    const before = h.peeks.length;
+    await h.shortcuts.get("alt+m").handler({ ...h.context, mode: "print" });
+    assert.equal(h.peeks.length, before);
+    await h.shortcuts.get("alt+m").handler(h.context);
+    assert.match(h.peeks.at(-1).join("\n"), /Mini-agents[\s\S]*#1 coverage/);
+    await command(h, "");
+    assert.match(h.peeks.at(-1).join("\n"), /Mini-agents/);
+  } finally { await h.close(); }
+});
+
+test("dashboard message and reply reuse the command paths", async () => {
+  {
+    const service = await modelServer("success");
+    const h = commandHarness(service);
+    try {
+      await manage(h, { action: "start", name: "follow", purpose: "List the files" });
+      await waitFor(() => h.reports.length === 1);
+      h.overlayKeys.push(["m"], ["\x1b"]);
+      await command(h, "");
+      assert.match(h.inputs[0].title, /Message #1 follow/);
+      await waitFor(() => h.reports.length === 2);
+      assert.match(JSON.stringify(service.requests.at(-1).messages), /Follow-up from dashboard/);
+    } finally { await h.close(); }
+  }
+  {
+    const service = await modelServer("question");
+    const h = commandHarness(service, { inputAnswer: "src/main.ts" });
+    try {
+      await manage(h, { action: "start", name: "clarify", purpose: "Ask a question" });
+      await waitFor(() => h.questions.length === 1);
+      h.overlayKeys.push(["r"], ["\x1b"]);
+      await command(h, "");
+      await waitFor(() => h.reports.length === 1);
+      assert.match(JSON.stringify(service.requests.at(-1).messages), /src\/main.ts/);
+    } finally { await h.close(); }
+  }
+});
+
+test("dashboard stop and stop-active actions cancel live agents", async () => {
+  const service = await modelServer("hang");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "one", purpose: "Wait" });
+    await manage(h, { action: "start", name: "two", purpose: "Wait" });
+    h.overlayKeys.push(["s"], ["\x1b"]);
+    await command(h, "");
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "cancelled");
+    assert.notEqual((await manage(h, { action: "status", id: 2 })).state, "cancelled");
+    h.overlayKeys.push(["x"], ["\x1b"]);
+    await command(h, "");
+    await waitFor(() => h.reports.length === 2);
+    assert.equal((await manage(h, { action: "status", id: 2 })).state, "cancelled");
+  } finally { await h.close(); }
+});
+
+test("usage reaches status, the completion header and the widget totals", async () => {
+  const service = await modelServer("success", { extraModel: true });
+  const h = commandHarness(service);
+  try {
+    const first = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src", model: "mini-fixture/fixture-pro" });
+    await waitFor(() => h.reports.length === 1);
+    const status = await manage(h, { action: "status", id: first.id });
+    assert.equal(status.tokens, 1050);
+    assert.ok(status.cost > 0 && status.cost < 0.01, `cost ${status.cost}`);
+    assert.match(h.reports[0].content, /^✓ #1 lookup · \d+s · 1\.[01]K · <\$0\.01 · fixture-pro\n\n## Mini-agent #1/);
+    await manage(h, { action: "start", name: "second", purpose: "list the files in src", model: "mini-fixture/fixture-pro" });
+    await waitFor(() => h.reports.length === 2);
+    const widget = h.widgets.filter(Boolean).at(-1);
+    const lines = widget({}, { fg: (_color, text) => text }).render(120);
+    assert.equal(lines.length, 3);
+    // Most recently finished first.
+    assert.match(lines[0], /^✓ #2 second/);
+    assert.match(lines[1], /^✓ #1 lookup/);
+    assert.match(lines[2], /^total · 2 agents · 2\.1K · <\$0\.01$/);
   } finally { await h.close(); }
 });

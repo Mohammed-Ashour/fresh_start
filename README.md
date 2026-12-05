@@ -185,7 +185,7 @@ Or install through the main script:
 
 **Mini Agents**
 - `/mini-agents <name>: <purpose>` starts a named background agent; the main model can create and manage the same agents with `mini_agents`
-- every agent appears in the UI with shared `list`, `peek`, `message`, `reply`, and `stop` controls
+- every agent appears in a live widget above the editor with state, model, thinking, time, tokens, and cost; `/mini-agents` or `Alt+M` opens a dashboard with the same controls as `list`, `peek`, `message`, `reply`, and `stop`
 - completed agents retain their conversation for follow-up messages
 - read-only by default; `--write` adds the parent's callable tools with live permission checks in the shared checkout
 - `--web` adds pi-web-access; `--pr` pins a committed PR snapshot through authenticated `gh`

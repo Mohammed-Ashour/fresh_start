@@ -29,9 +29,15 @@ Options:
 
 ## UI and controls
 
-Every active agent appears above the editor with its ID, name, purpose, elapsed time and activity. Progress widgets never capture keyboard input.
+Above the editor, each live agent and each agent that finished in the last five minutes (up to three) gets one line:
 
-- `/mini-agents list` includes completed agents and pending questions.
+```text
+◐ #2 review · gpt-6.2-sol · high · 1m12s · 38K · $0.21 · reading parser.ts
+```
+
+The glyph shows state: a spinner while running, `✓` done, `✗` failed, `■` cancelled, `?` waiting for a reply. Colors come from the theme: the model takes its tier color, and the thinking level uses the theme's thinking colors. Tokens sum input, output, and cache reads and writes across completed responses. Cost comes from the provider's reported cost, and it is hidden when unknown or zero. With more than one agent, a `total` line follows. Lines are cut to the terminal width, and the activity shortens first.
+
+- `/mini-agents` with no arguments, or `Alt+M`, opens a dashboard of all agents, live agents first. `↑`/`↓` select, `Enter` opens the full log, `m` sends a message, `r` replies to a pending question, `s` stops the selected agent, `x` stops all active agents after confirmation, and `Esc` or `q` closes it. Actions return to the dashboard on the same agent. Start agents with `/mini-agents name: purpose`.
 - `/mini-agents peek [id]` shows the last eight log lines in a live panel. Without an ID, pick an agent. Completed agents can still be inspected.
 - `/mini-agents peek close` closes the panel without stopping the agent.
 - `/mini-agents peek log [id]` opens the full retained scrollable log. Arrows/PgUp/PgDn scroll, End follows, Esc or `q` closes.
@@ -41,7 +47,9 @@ Every active agent appears above the editor with its ID, name, purpose, elapsed 
 - `/mini-agents model` saves one model default, or `auto (by purpose)` to clear it. `/mini-agents deny [add|remove|clear] <globs>` blocks models for routing. See Model selection below.
 - `/mini-agents help` shows syntax. Subcommands and flags autocomplete.
 
-Results and questions appear in the parent chat without triggering a model turn. The main model can poll `status` or `list` on its next turn. Completed agents retain their conversation until stopped or the parent closes. Failed or stopped agents cannot resume; start another one.
+The widget and dashboard never take keyboard input unless the dashboard or a panel is open. They update about once a second while agents run. Outside the terminal UI (print or RPC mode) they are not shown.
+
+Results and questions appear in the parent chat without triggering a model turn. Each result leads with a one-line header, such as `✓ #2 review · 1m40s · 52K · $0.31 · gpt-6.2-sol`, and `✗` for failures. The main model can poll `status` or `list` on its next turn. Completed agents retain their conversation until stopped or the parent closes. Failed or stopped agents cannot resume; start another one.
 
 ## Model tool
 
@@ -56,7 +64,7 @@ One model-only tool, `mini_agents`, supports:
 {"action":"stop","id":1}
 ```
 
-Start returns an ID immediately. Optional `model` is a `provider/model-id`, and without it the model is chosen as described in Model selection; `web` and `pr` correspond to command flags. `tools` limits parent-proxied tools and requires `readOnly: false`. Fixed read-only helpers, web tools when requested, and `ask_user` remain available. Start and status include the model, `tier` (when routed), `thinking`, purpose, state, activity, question, bounded output, recent log lines and report path.
+Start returns an ID immediately. Optional `model` is a `provider/model-id`, and without it the model is chosen as described in Model selection; `web` and `pr` correspond to command flags. `tools` limits parent-proxied tools and requires `readOnly: false`. Fixed read-only helpers, web tools when requested, and `ask_user` remain available. Start, list and status include the model, `tier` (when routed), `thinking`, purpose, state, activity, question, `tokens`, `cost`, bounded output, recent log lines and report path.
 
 Model-created writable agents use the tool call's checked parent executor directly. Manual writable startup queues a main-session call to the same tool with a stored, one-use token. Enable `mini_agents` in the parent tool configuration. Queued startup is visible and cancellable, and expires after one minute. Children cannot call this model-only management tool or recursively delegate through the nested executor.
 
