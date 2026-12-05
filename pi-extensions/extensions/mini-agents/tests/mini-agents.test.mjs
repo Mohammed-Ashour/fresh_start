@@ -47,10 +47,11 @@ function fixture() { return mkdtempSync(join(temporary, "case-")); }
 /**
  * Serve a deterministic streaming model without paid API calls. `ladder` adds three priced reasoning
  * models (lite < pro < max). `fail` lists model IDs that return HTTP 400, and `confidence` maps a
- * model ID to the `Confidence:` line it ends with. A purpose containing `GATE-<name>` holds its
+ * model ID to the `Confidence:` line it ends with. `failAfter` maps a model ID to how many requests it
+ * serves before it starts failing. A purpose containing `GATE-<name>` holds its
  * response until `open("<name>")`, so tests can control finishing order.
  */
-async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], confidence = {} } = {}) {
+async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], failAfter = {}, confidence = {} } = {}) {
   const requests = [];
   const gates = new Map();
   const gate = (name) => {
@@ -69,7 +70,9 @@ async function modelServer(mode = "success", { extraModel = false, ladder = fals
     const gated = /GATE-([\w-]+)/.exec(body);
     if (gated) await gate(gated[1]).promise;
     if (mode === "hang") return;
-    if (mode === "error" || fail.includes(parsed.model)) { response.writeHead(400); response.end("fixture failure"); return; }
+    const served = requests.filter((request) => request.model === parsed.model).length;
+    const worn = failAfter[parsed.model] !== undefined && served > failAfter[parsed.model];
+    if (mode === "error" || fail.includes(parsed.model) || worn) { response.writeHead(400); response.end("fixture failure"); return; }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     const chunk = (delta, finish_reason = null, usage) => `data: ${JSON.stringify({
       id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture",
@@ -1336,7 +1339,7 @@ test("wait without IDs covers only running agents that the model started", async
     service.open("model");
     const result = await waiting;
     assert.deepEqual(result.agents.map((agent) => agent.id), [2]);
-    assert.deepEqual(await manage(h, { action: "wait" }), { outcome: "done", agents: [] });
+    assert.deepEqual(await manage(h, { action: "wait" }), { outcome: "none", agents: [] });
   } finally { await h.close(); }
 });
 
@@ -1436,7 +1439,8 @@ test("an agent that stays low or fails on both tiers gets no third attempt", asy
       await waitFor(() => h.reports.length === 1);
       assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"], mode);
       const status = await manage(h, { action: "status", id: 1 });
-      assert.equal(status.escalatedFrom, "mini-fixture/fixture-lite");
+      // A failed retry reverts to the first model, so only a retry that ran to completion is credited.
+      assert.equal(status.escalatedFrom, mode === "error" ? undefined : "mini-fixture/fixture-lite");
       assert.equal(status.state, mode === "error" ? "failed" : "done");
     } finally { await h.close(); }
   }
@@ -1477,4 +1481,167 @@ test("explicit models and writable agents never retry", async () => {
     assert.equal((await manage(h, { action: "status", id: writer.id })).state, "failed");
     assert.deepEqual(service.requests.slice(1).map((request) => request.model), ["fixture-lite"]);
   } finally { await h.close(); }
+});
+
+test("a failed retry keeps the first answer, ends done with low confidence and notes the retry", async () => {
+  const service = await modelServer("success", { ladder: true, fail: ["fixture-pro"], confidence: { "fixture-lite": "low" } });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 1);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"]);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.confidence, "low");
+    assert.equal(status.model, "mini-fixture/fixture-lite");
+    assert.equal(status.escalatedFrom, undefined);
+    assert.match(status.summary, /No actionable findings/);
+    assert.ok(status.log.some((line) => /retry on mini-fixture\/fixture-pro failed: /.test(line)), JSON.stringify(status.log));
+    assert.match(h.reports[0].content, /retry on mini-fixture\/fixture-pro failed: /);
+    assert.match(h.reports[0].content, /No actionable findings/);
+  } finally { await h.close(); }
+});
+
+test("a follow-up is never escalated, so a failed follow-up stays failed", async () => {
+  const service = await modelServer("success", { ladder: true, failAfter: { "fixture-lite": 1 } });
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 1);
+    await manage(h, { action: "message", id: 1, message: "and the tests too" });
+    await waitFor(() => h.reports.length === 2);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-lite"]);
+    const status = await manage(h, { action: "status", id: 1 });
+    assert.equal(status.state, "failed");
+    assert.equal(status.escalatedFrom, undefined);
+  } finally { await h.close(); }
+});
+
+test("a result returned by a pending wait is not repeated in the chat, and progress names state changes", async () => {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  const shortHeader = /\n\nReport: .+results\.md$/;
+  try {
+    await manage(h, { action: "start", agents: [
+      { name: "first", purpose: "GATE-first inspect parser" }, { name: "second", purpose: "GATE-second inspect lexer" },
+    ] });
+    await waitFor(() => service.requests.length === 2);
+    const updates = [];
+    const waiting = h.registeredTools.get("mini_agents").execute("wait", { action: "wait", ids: [1, 2] }, undefined,
+      (partial) => updates.push(partial.content[0].text), h.context);
+    service.open("first");
+    await waitFor(() => h.reports.length === 1);
+    service.open("second");
+    const waited = JSON.parse((await waiting).content[0].text);
+    assert.equal(waited.outcome, "done");
+    assert.match(waited.agents[0].summary, /No actionable findings/);
+    assert.match(waited.agents[1].summary, /No actionable findings/);
+    assert.equal(h.reports.length, 2);
+    for (const report of h.reports) {
+      assert.match(report.content, shortHeader);
+      assert.doesNotMatch(report.content, /No actionable findings/);
+    }
+    assert.ok(updates.some((text) => text.includes("#1 done")), JSON.stringify(updates));
+
+    // Once no wait is pending, the completion carries its answer again.
+    await manage(h, { action: "start", name: "third", purpose: "Inspect" });
+    await waitFor(() => h.reports.length === 3);
+    assert.match(h.reports[2].content, /No actionable findings/);
+    assert.doesNotMatch(h.reports[2].content, shortHeader);
+  } finally { await h.close(); }
+});
+
+test("a question returned by a pending wait is not repeated, and later waits block until it is answered", async () => {
+  const service = await modelServer("question");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "asker", purpose: "GATE-q Ask a question" });
+    await waitFor(() => service.requests.length === 1);
+    const waiting = manage(h, { action: "wait", ids: [1], timeoutSeconds: 30 });
+    service.open("q");
+    const asked = await waiting;
+    assert.equal(asked.outcome, "question");
+    assert.match(asked.agents[0].question, /Which file/);
+    assert.equal(h.questions.length, 1);
+    assert.doesNotMatch(h.questions[0].content, /Which file/);
+
+    const started = Date.now();
+    const again = await manage(h, { action: "wait", ids: [1], timeoutSeconds: 1 });
+    assert.equal(again.outcome, "timeout", "an already returned question must not return again");
+    assert.ok(Date.now() - started >= 900, "the second wait blocks until its timeout");
+
+    await manage(h, { action: "message", id: 1, message: "src/main.ts" });
+    const finished = await manage(h, { action: "wait", ids: [1], timeoutSeconds: 30 });
+    assert.equal(finished.outcome, "done");
+    assert.equal(finished.agents[0].state, "done");
+  } finally { await h.close(); }
+});
+
+test("escalation is skipped when less than five minutes of the run limit remain", async () => {
+  const previous = process.env.MINI_AGENTS_RUN_LIMIT_MS;
+  process.env.MINI_AGENTS_RUN_LIMIT_MS = "120000";
+  const service = await modelServer("success", { ladder: true, fail: ["fixture-lite"] });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 1);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite"]);
+    assert.equal((await manage(h, { action: "status", id: started.id })).state, "failed");
+  } finally {
+    await h.close();
+    if (previous === undefined) delete process.env.MINI_AGENTS_RUN_LIMIT_MS;
+    else process.env.MINI_AGENTS_RUN_LIMIT_MS = previous;
+  }
+});
+
+test("wait reports unknown IDs per agent and returns none when no model-started agent is running", async () => {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  try {
+    assert.deepEqual(await manage(h, { action: "wait" }), { outcome: "none", agents: [] });
+    await manage(h, { action: "start", name: "finished", purpose: "Inspect" });
+    await waitFor(() => h.reports.length === 1);
+    const waited = await manage(h, { action: "wait", ids: [999, 1, 1] });
+    assert.equal(waited.outcome, "done");
+    assert.deepEqual(waited.agents.map((agent) => [agent.id, agent.state]), [[999, "unknown"], [1, "done"]]);
+    const description = h.registeredTools.get("mini_agents").description;
+    assert.match(description, /default 300/);
+    assert.match(description, /message reply/);
+  } finally { await h.close(); }
+});
+
+test("low confidence escalates only from fast, while failures escalate from fast or default but never strong", async () => {
+  const lowConfidence = await modelServer("success", { ladder: true, confidence: { "fixture-pro": "low" } });
+  const quiet = commandHarness(lowConfidence);
+  try {
+    const started = await manage(quiet, { action: "start", name: "survey", purpose: "inspect the parser module" });
+    assert.equal(started.tier, "default");
+    await waitFor(() => quiet.reports.length === 1);
+    assert.deepEqual(lowConfidence.requests.map((request) => request.model), ["fixture-pro"]);
+    assert.equal((await manage(quiet, { action: "status", id: started.id })).confidence, "low");
+  } finally { await quiet.close(); }
+
+  const failing = await modelServer("success", { ladder: true, fail: ["fixture-pro"] });
+  const h = commandHarness(failing);
+  try {
+    const started = await manage(h, { action: "start", name: "survey", purpose: "inspect the parser module" });
+    await waitFor(() => h.reports.length === 1);
+    assert.deepEqual(failing.requests.map((request) => request.model), ["fixture-pro", "fixture-max"]);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.tier, "strong");
+    assert.equal(status.state, "done");
+    assert.equal(status.escalatedFrom, "mini-fixture/fixture-pro");
+  } finally { await h.close(); }
+});
+
+test("answers handle CRLF paragraphs, open code fences and bare confidence lines", () => {
+  assert.equal(extension.boundedSummary("Done.\r\n\r\nNext.\r\nConfidence: high"), "Done.\n\nNext.");
+  assert.equal(extension.boundedSummary("Answer.\nConfidence:"), "Answer.");
+  assert.equal(extension.boundedSummary("**Answer.**\n**Confidence:**"), "**Answer.**");
+  assert.equal(extension.boundedSummary("Confidence: high"), "");
+  const crlf = [1, 2, 3, 4].map((n) => `Paragraph ${n} ${"x".repeat(400)}`).join("\r\n\r\n");
+  assert.match(extension.boundedSummary(crlf, "/tmp/r.md"), /Paragraph 3 x+\n…full report: \/tmp\/r\.md$/);
+  const fenced = extension.boundedSummary(`Intro\n\`\`\`js\n${"x = 1\n".repeat(400)}`, "/p", 300);
+  assert.match(fenced, /\n```\n…full report: \/p$/);
+  assert.equal((fenced.match(/^```/gm) ?? []).length, 2);
 });
