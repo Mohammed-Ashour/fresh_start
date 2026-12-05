@@ -1,5 +1,6 @@
 name	description
 ask-questions.ts	Multi-question picker tool
+auto-mode	/auto: newest model versions, purpose-based models for mini-agents, optional per-prompt routing
 context-usage	Context bar in the footer and a detailed /context view
 diff-review	/diff-review: review a git diff in the TUI
 diff-review-web	/diff-review-web: review a git diff in the browser

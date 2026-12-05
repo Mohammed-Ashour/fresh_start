@@ -31,7 +31,7 @@ Modular macOS development environment setup with interactive multi-select picker
 | `productivity` | Ghostty, Ghostty keybindings, Rectangle, Obsidian, Zen Browser, Bitwarden |
 | `kubernetes` | Docker Desktop, lazydocker, kubectl, Helm, Minikube, K9s |
 | `cli-tools` | bat, eza, ripgrep, zellij |
-| `pi-extensions` | ask-questions, context-usage, exit-command, permission-gate, share-local, codex-accounts, diff-review, diff-review-web, mini-agents, pi-web-access |
+| `pi-extensions` | ask-questions, auto-mode, context-usage, exit-command, permission-gate, share-local, codex-accounts, diff-review, diff-review-web, mini-agents, pi-web-access |
 | `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, mo-presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-review-guide, pr-splitter, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
 
 ## Pi Skills
@@ -140,6 +140,14 @@ Or install through the main script:
 - footer bar colored by what fills the context (system prompt, tools, memory files, skills, messages, tool results): `ctx ███████████░░░░░░░░▒ 33% 91K/272K  ●system ●chat ●output` (system = prompt, tools, memory files, skills; chat = messages; output = tool results)
 - yellow past 50%, red past 80%; past 60% it shows the room left before auto-compaction (`compact in 28%`)
 - `/context`: Claude Code-style breakdown with a 10×10 grid, tokens per category, memory files, skills, largest tools, and message counts
+
+**Auto Mode**
+- no hardcoded model list: reads `modelRegistry.getAvailable()`, keeps the newest version of each model family, so new models are picked up on their own
+- `latest` mode (default): keeps your model and moves it to the newest version of its family (`gpt-6.2-sol` → `gpt-6.3-sol`) at session start
+- background mini-agents without a set model get one picked from their purpose (cheap for lookups, strong for reviews/debugging)
+- optional `route` mode (`/auto on`) picks model and thinking level per prompt; footer `auto ● strong  gpt-6.2-astra · high`
+- blocks and favorites: `/auto deny add <glob>`, `/auto prefer add <glob>`; Sonnet 5.5 is always blocked; per-run flags `--auto`, `--auto-prefer`, `--auto-deny`, `--auto-providers`, `--auto-budget`
+- config: `~/.pi/agent/auto-mode.json`; see [its README](pi-extensions/extensions/auto-mode/README.md)
 
 **Codex Accounts**
 - `/codex` manages several ChatGPT accounts using the same native sign-in as `/login`

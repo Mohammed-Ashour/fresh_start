@@ -38,7 +38,7 @@ Every active agent appears above the editor with its ID, name, purpose, elapsed 
 - `/mini-agents message <id> <text>` queues a message after current work or resumes a completed agent's existing conversation. If it is waiting for an answer, the message answers that question instead.
 - `/mini-agents reply <id> [answer]` answers a pending question, prompting for text if omitted. Questions notify the user and appear in the parent conversation without opening a modal.
 - `/mini-agents stop [id]` cancels work and closes the child's session. Without an ID, pick an agent. `stop all` closes all agents. Cancellation does not undo edits.
-- `/mini-agents model` saves one model default. Otherwise new agents use the current parent model. Old per-role settings remain in the settings file but are no longer used.
+- `/mini-agents model` saves one model default. Otherwise, with the auto-mode extension installed, each new agent gets a model and thinking level picked from its purpose (cheap for lookups, strong for reviews and debugging; `/auto` blocks and favorites apply). Without auto-mode, agents use the current parent model. Old per-role settings remain in the settings file but are no longer used.
 - `/mini-agents help` shows syntax. Subcommands and flags autocomplete.
 
 Results and questions appear in the parent chat without triggering a model turn. The main model can poll `status` or `list` on its next turn. Completed agents retain their conversation until stopped or the parent closes. Failed or stopped agents cannot resume; start another one.

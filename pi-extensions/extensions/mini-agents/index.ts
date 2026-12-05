@@ -602,6 +602,21 @@ export default function miniAgents(pi: ExtensionAPI): void {
     refresh();
   }
 
+  /**
+   * Asks the auto-mode extension (if installed) for a model fitting this purpose,
+   * over the `auto-mode:pick` event. The answer arrives synchronously; without
+   * auto-mode nobody responds and the caller falls back to the parent model.
+   */
+  function routeByPurpose(purpose: string, available: Model<Api>[], current: Model<Api> | undefined, conversation?: string): { model: Model<Api>; thinking: ThinkingLevel } | undefined {
+    let answer: { provider: string; id: string; thinking: ThinkingLevel } | undefined;
+    pi.events?.emit("auto-mode:pick", {
+      purpose, models: available, current, contextTokens: Math.ceil((conversation?.length ?? 0) / 4),
+      respond: (pick: { provider: string; id: string; thinking: ThinkingLevel }) => { answer ??= pick; },
+    });
+    const model = answer && available.find((candidate) => candidate.provider === answer!.provider && candidate.id === answer!.id);
+    return model && { model, thinking: answer!.thinking };
+  }
+
   interface StartOptions extends AgentOptions { name: string; purpose: string; model?: string; context?: boolean }
   async function start(params: StartOptions, ctx: ExtensionContext, parent?: ExtensionToolContext, manual = false): Promise<Run> {
     if (shuttingDown) throw new Error("Session is closed.");
@@ -614,15 +629,17 @@ export default function miniAgents(pi: ExtensionAPI): void {
     } else if (params.tools) throw new Error("tools selects parent capabilities and requires readOnly: false.");
     const available = ctx.modelRegistry.getAvailable();
     const modelId = params.model || readDefaults(configPath).model;
-    const model = modelId ? available.find((candidate) => `${candidate.provider}/${candidate.id}` === modelId) : ctx.model || available[0];
+    const conversation = params.context ? conversationText(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages) : undefined;
+    // No explicit or saved model: let auto-mode route by purpose when installed.
+    const routed = modelId ? undefined : routeByPurpose(purpose, available, ctx.model, conversation);
+    const model = modelId ? available.find((candidate) => `${candidate.provider}/${candidate.id}` === modelId) : routed?.model || ctx.model || available[0];
     if (!model) throw new Error(`Model ${modelId || "default"} is unavailable. Use /mini-agents model or specify an available model.`);
     const cwd = ctx.cwd;
-    const conversation = params.context ? conversationText(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages) : undefined;
     mkdirSync(join(getAgentDir(), "mini-agents-runs"), { recursive: true, mode: 0o700 });
     const run: Run = {
       id: nextId++, task: purpose, cwd, job: makeJob(name, purpose), model, modelId: `${model.provider}/${model.id}`,
       options: { readOnly: params.readOnly !== false, web: !!params.web, pr: !!params.pr, tools: params.tools },
-      resources: { parent, skills, conversation, thinkingLevel: ctx.thinkingLevel || "medium", settings: pi.getSettings() },
+      resources: { parent, skills, conversation, thinkingLevel: routed?.thinking || ctx.thinkingLevel || "medium", settings: pi.getSettings() },
       context: ctx, directory: mkdtempSync(join(getAgentDir(), "mini-agents-runs", "agent-")),
       started: Date.now(), controller: new AbortController(),
     };
