@@ -35,6 +35,12 @@ source "$ROOT/lib/system-items.sh"
 # shellcheck source=lib/pi-items.sh
 source "$ROOT/lib/pi-items.sh"
 
+# A Homebrew install from an earlier run is not on PATH until its shellenv is loaded.
+if ! command -v brew >/dev/null 2>&1; then
+    brew_bin="$(get_homebrew_bin)"
+    if [[ -x "$brew_bin" ]]; then eval "$("$brew_bin" shellenv)"; fi
+fi
+
 PLAN_IDX=()
 PLAN_ACTION=()
 RESULT_CHANGED=()
@@ -42,6 +48,10 @@ RESULT_ALREADY=()
 RESULT_KEPT=()
 RESULT_SKIPPED=()
 RESULT_FAILED=()
+RESULT_BLOCKED=()
+# Items skipped because a requirement failed: BLOCKED_NAMES[k] was blocked by BLOCKED_BY[k], the failed root.
+BLOCKED_NAMES=()
+BLOCKED_BY=()
 
 usage() {
     cat <<USAGE
@@ -93,7 +103,7 @@ is_command_word() {
 item_state() {
     local i=$1
     case "${C_KIND[i]}" in
-        pi-package) echo unknown ;;
+        pi-package) pi_package_state "$i" ;;
         pi-*) pi_state "$i" ;;
         *)
             if system_installed "$i"; then echo installed; else echo missing; fi
@@ -128,6 +138,7 @@ item_plan() {
         return 0
     fi
     case "$kind:$state" in
+        pi-package:installed) echo already ;;
         pi-package:*) echo install ;;
         *:new) echo install ;;
         *:update) echo update ;;
@@ -152,6 +163,25 @@ plan_count() {
         [[ "$action" == "$wanted" ]] && count=$((count + 1))
     done
     echo "$count"
+}
+
+plan_item_names() {
+    local wanted="$1" k
+    local names=()
+    for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
+        [[ "${PLAN_ACTION[k]}" == "$wanted" ]] && names+=("${C_NAME[${PLAN_IDX[k]}]}")
+    done
+    join_list ${names[@]+"${names[@]}"}
+}
+
+# A pi item (extension, skill, prompt, or package) that the run changes, whatever its action.
+plan_has_pi_work() {
+    local k
+    for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
+        case "${PLAN_ACTION[k]}" in absent|ignore) continue ;; esac
+        catalog_is_pi "${C_KIND[PLAN_IDX[k]]}" && return 0
+    done
+    return 1
 }
 
 plan_has_work() {
@@ -186,6 +216,47 @@ print_plan() {
 
 # ── execution ────────────────────────────────────────────────────────────────
 
+name_in() {
+    local needle="$1" item
+    shift
+    for item in "$@"; do [[ "$item" == "$needle" ]] && return 0; done
+    return 1
+}
+
+# requirement_blocker INDEX: prints the failed root that blocks this item, when a requirement failed or was
+# itself blocked. Requirements run before their dependents in catalog order, so a failure is known in time.
+requirement_blocker() {
+    local i=$1 req k
+    for req in ${C_REQUIRES[i]}; do
+        if name_in "$req" ${RESULT_FAILED[@]+"${RESULT_FAILED[@]}"}; then
+            echo "$req"
+            return 0
+        fi
+        for ((k = 0; k < ${#BLOCKED_NAMES[@]}; k++)); do
+            if [[ "${BLOCKED_NAMES[k]}" == "$req" ]]; then
+                echo "${BLOCKED_BY[k]}"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# One line per failed root: "Skipped N item(s) because brew failed: a, b, c".
+report_blocked() {
+    local j k root seen="" names
+    for ((j = 0; j < ${#BLOCKED_NAMES[@]}; j++)); do
+        root="${BLOCKED_BY[j]}"
+        case " $seen " in *" $root "*) continue ;; esac
+        seen="$seen $root"
+        names=()
+        for ((k = 0; k < ${#BLOCKED_NAMES[@]}; k++)); do
+            [[ "${BLOCKED_BY[k]}" == "$root" ]] && names+=("${BLOCKED_NAMES[k]}")
+        done
+        ui_warn "Skipped ${#names[@]} item(s) because $root failed: $(join_list "${names[@]}")"
+    done
+}
+
 system_run() {
     local i=$1 name="${C_NAME[$1]}" detail
     detail="$(catalog_description "$i")"
@@ -203,7 +274,9 @@ system_run() {
 }
 
 execute_plan() {
-    local k i action kind
+    local k i action kind blocker
+    # The retired-extension and legacy-file migrations run once, whatever each pi item's action is.
+    if plan_has_pi_work; then pi_migrations; fi
     for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
         i=${PLAN_IDX[k]}
         action=${PLAN_ACTION[k]}
@@ -216,6 +289,16 @@ execute_plan() {
                 RESULT_ALREADY+=("${C_NAME[i]}")
                 ;;
             *)
+                blocker=""
+                case "$action" in
+                    install|update|overwrite) blocker="$(requirement_blocker "$i")" || blocker="" ;;
+                esac
+                if [[ -n "$blocker" ]]; then
+                    BLOCKED_NAMES+=("${C_NAME[i]}")
+                    BLOCKED_BY+=("$blocker")
+                    RESULT_BLOCKED+=("${C_NAME[i]}")
+                    continue
+                fi
                 case "$kind" in
                     pi-package) pi_package_run "$i" ;;
                     pi-*) pi_run "$i" "$action" ;;
@@ -244,18 +327,25 @@ summary_line() {
 }
 
 print_summary() {
-    local changed_label="Changed"
-    [[ "$DRY_RUN" == true ]] && changed_label="Would change"
+    local changed_label="Changed" already_label="Already set up"
+    if [[ "$MODE" == update ]]; then
+        changed_label="Updated"
+        already_label="Up to date"
+        [[ "$DRY_RUN" == true ]] && changed_label="Would update"
+    else
+        [[ "$DRY_RUN" == true ]] && changed_label="Would change"
+    fi
     ui_heading "Summary"
     if [[ ${#RESULT_CHANGED[@]} -eq 0 && ${#RESULT_ALREADY[@]} -eq 0 && ${#RESULT_KEPT[@]} -eq 0 \
-        && ${#RESULT_SKIPPED[@]} -eq 0 && ${#RESULT_FAILED[@]} -eq 0 ]]; then
+        && ${#RESULT_SKIPPED[@]} -eq 0 && ${#RESULT_BLOCKED[@]} -eq 0 && ${#RESULT_FAILED[@]} -eq 0 ]]; then
         echo "  Nothing to do."
         return 0
     fi
     summary_line "$changed_label" ${RESULT_CHANGED[@]+"${RESULT_CHANGED[@]}"}
-    summary_line "Already set up" ${RESULT_ALREADY[@]+"${RESULT_ALREADY[@]}"}
+    summary_line "$already_label" ${RESULT_ALREADY[@]+"${RESULT_ALREADY[@]}"}
     summary_line "Kept with local changes (rerun with --force to replace)" ${RESULT_KEPT[@]+"${RESULT_KEPT[@]}"}
     summary_line "Skipped" ${RESULT_SKIPPED[@]+"${RESULT_SKIPPED[@]}"}
+    summary_line "Skipped, a requirement failed" ${RESULT_BLOCKED[@]+"${RESULT_BLOCKED[@]}"}
     summary_line "Failed" ${RESULT_FAILED[@]+"${RESULT_FAILED[@]}"}
     if [[ "$DRY_RUN" != true && "$PI_CHANGED" == true ]]; then
         echo "  Next: run /reload in pi, or restart it."
@@ -268,16 +358,12 @@ run_selection() {
     [[ "$INTERACTIVE" == true && "$DRY_RUN" != true && "$ASSUME_YES" != true ]] && interactive_prompts=true
 
     plan_build
-    keep=$(plan_count keep)
-    if [[ "$keep" -gt 0 && "$FORCE" != true && "$interactive_prompts" == true ]]; then
-        if ui_confirm "Overwrite $keep locally changed pi item(s) with the repository version?" N; then
-            FORCE=true
-            plan_build
-        fi
-    fi
-
     if [[ "$INTERACTIVE" == true && "$DRY_RUN" != true ]]; then
         print_plan
+    fi
+    keep=$(plan_count keep)
+    if [[ "$keep" -gt 0 && "$FORCE" != true ]]; then
+        ui_warn "Kept with local changes: $(plan_item_names keep). Re-run with --force to replace them."
     fi
     if [[ "$interactive_prompts" == true ]] && plan_has_work; then
         if ! ui_confirm "Continue?" Y; then
@@ -287,6 +373,7 @@ run_selection() {
     fi
 
     execute_plan
+    report_blocked
     if mini="$(catalog_index mini-agents)" && [[ "${SEL[mini]:-0}" == 1 ]]; then
         mini_agents_notes
     fi
@@ -304,18 +391,21 @@ run_install() {
 # ── commands ─────────────────────────────────────────────────────────────────
 
 picker() {
-    local cat i state installed total group=0 names=()
+    local cat i state installed total group=0
     PICK_TITLE="Fresh macOS setup"
     PICK_GROUP_LABELS=()
+    PICK_GROUP_KEYS=()
     PICK_GROUP_DETAILS=()
     PICK_ITEM_GROUP=()
     PICK_ITEM_VALUE=()
     PICK_ITEM_LABEL=()
     PICK_ITEM_DETAIL=()
+    PICK_ITEM_STATE=()
     while IFS= read -r cat; do
         installed=0
         total=0
         PICK_GROUP_LABELS+=("$(category_label "$cat")")
+        PICK_GROUP_KEYS+=("$cat")
         PICK_GROUP_DETAILS+=("")
         while IFS= read -r i; do
             state="$(item_state "$i")"
@@ -324,7 +414,8 @@ picker() {
             PICK_ITEM_GROUP+=("$group")
             PICK_ITEM_VALUE+=("${C_NAME[i]}")
             PICK_ITEM_LABEL+=("${C_NAME[i]}")
-            PICK_ITEM_DETAIL+=("$(item_label "$state") · $(catalog_description "$i")")
+            PICK_ITEM_DETAIL+=("$(catalog_description "$i")")
+            PICK_ITEM_STATE+=("$(item_label "$state")")
         done < <(catalog_members "$cat")
         PICK_GROUP_DETAILS[group]="$installed of $total set up"
         group=$((group + 1))
@@ -394,6 +485,12 @@ catalog_select_pi() {
 # ── main ─────────────────────────────────────────────────────────────────────
 
 catalog_load
+# The name column fits the longest catalog name, within fixed bounds.
+UI_NAME_WIDTH=16
+for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+    [[ ${#C_NAME[i]} -gt $UI_NAME_WIDTH ]] && UI_NAME_WIDTH=${#C_NAME[i]}
+done
+[[ $UI_NAME_WIDTH -gt 28 ]] && UI_NAME_WIDTH=28
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -429,7 +526,9 @@ case "$COMMAND" in
             run_install all
         elif [[ ${#ARGS[@]} -gt 0 ]]; then
             if catalog_index "${ARGS[0]}" >/dev/null 2>&1 || catalog_has_category "${ARGS[0]}"; then
-                usage_error "Missing command. Did you mean: ./setup install ${ARGS[*]}"
+                suggest_names=()
+                for arg in "${ARGS[@]}"; do is_command_word "$arg" || suggest_names+=("$arg"); done
+                usage_error "Missing command. Did you mean: ./setup install ${suggest_names[*]}"
             fi
             usage_error "Unknown command or item: ${ARGS[0]}"
         elif [[ "$INTERACTIVE" == true ]]; then

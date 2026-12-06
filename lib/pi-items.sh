@@ -6,8 +6,9 @@
 # State: each target folder keeps .fresh-start-state with "name<TAB>hash" lines, where the hash covers
 # the file or folder as installed. A target that still matches its recorded hash is an unedited copy
 # and can be updated; one that differs from it has local edits and is kept unless --force is given.
-# The format and hash are unchanged from the earlier per-folder installers, so existing installs
-# keep their state.
+# A target that matches the repository but has no state line (an install from an earlier script) is
+# adopted: its state line is written on the next run. The format and hash are unchanged from the
+# earlier per-folder installers, so existing installs keep their state.
 
 RETIRED_DONE=false
 # Extensions that were replaced. An installed copy is removed so it does not load next to its replacement.
@@ -115,6 +116,32 @@ pi_state() {
     fi
 }
 
+# pi_package_state INDEX: prints installed | missing | unknown (pi is not on PATH). `pi list` prints each
+# configured package source on its own indented line, such as "  npm:pi-web-access@0.48.0".
+pi_package_state() {
+    local source="${C_SOURCE[$1]}"
+    command -v pi >/dev/null 2>&1 || { echo unknown; return 0; }
+    if pi list 2>/dev/null | sed 's/^[[:space:]]*//' | grep -Fxq "$source"; then
+        echo installed
+    else
+        echo missing
+    fi
+}
+
+# pi_planned INDEX: 0 when the item is in the plan to change something in this run.
+pi_planned() {
+    local i=$1 k
+    for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
+        if [[ "${PLAN_IDX[k]}" == "$i" ]]; then
+            case "${PLAN_ACTION[k]}" in
+                absent|ignore) return 1 ;;
+                *) return 0 ;;
+            esac
+        fi
+    done
+    return 1
+}
+
 # Replaced extensions. An old copy would keep loading next to its replacement.
 retire_extensions() {
     local name path
@@ -122,52 +149,69 @@ retire_extensions() {
     RETIRED_DONE=true
     for name in $RETIRED_EXTENSIONS; do
         path="$(pi_dir)/extensions/$name"
-        [[ -e "$path" ]] || continue
+        [[ -e "$path" || -L "$path" ]] || continue
         if [[ "$DRY_RUN" == true ]]; then
             ui_row "-" "$UI_YELLOW" "$name" "would remove" "retired; replaced by latest-model and mini-agents routing"
         else
             rm -rf "${path:?}"
+            PI_CHANGED=true
             ui_row "-" "$UI_YELLOW" "$name" "removed" "retired; replaced by latest-model and mini-agents routing"
         fi
     done
 }
 
-# permission-gate used to be permission-gate.ts plus permissions.json in the extensions folder. Keep the
-# user's mode in the new config location and move the old files out of the folder Pi loads, so two gates
-# never run at once.
+# permission-gate used to be permission-gate.ts plus permissions.json in the extensions folder. The old
+# gate is moved out of the folder Pi loads so two gates never run at once, but only when its replacement
+# is installed or in this run's plan; otherwise the old gate keeps working. The user's mode moves to the
+# new config location. If that conversion fails, permissions.json stays where it is and a warning says so.
 migrate_permission_gate() {
-    local extensions legacy="" legacy_config backup temporary
+    local extensions legacy legacy_config mode_file backup index move_config=true
     extensions="$(pi_dir)/extensions"
     legacy="$extensions/permission-gate.ts"
     legacy_config="$extensions/permissions.json"
+    mode_file="$(pi_dir)/permissions.json"
     backup="$(pi_dir)/backups/permission-gate-$(date +%Y%m%d%H%M%S)"
     [[ -e "$legacy" || -e "$legacy_config" ]] || return 0
+    index="$(catalog_index permission-gate)" || return 0
+    [[ -d "$extensions/permission-gate" ]] || pi_planned "$index" || return 0
     if [[ "$DRY_RUN" == true ]]; then
         ui_row "↻" "$UI_GREEN" "legacy gate" "would move to backups" "old permission-gate.ts / permissions.json"
         return 0
     fi
-    mkdir -p "$backup"
-    if [[ -f "$legacy_config" && ! -e "$(pi_dir)/permissions.json" ]] && command -v node >/dev/null 2>&1; then
-        node -e '
+    if [[ -f "$legacy_config" && ! -e "$mode_file" ]]; then
+        if command -v node >/dev/null 2>&1 && node -e '
             const fs = require("fs");
             const old = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
             const mode = old.mode === "fullAuto" ? "safeMode" : old.mode;
             fs.writeFileSync(process.argv[2], JSON.stringify(mode ? { mode } : {}, null, 2) + "\n");
-        ' "$legacy_config" "$(pi_dir)/permissions.json" || true
+        ' "$legacy_config" "$mode_file" 2>/dev/null && [[ -f "$mode_file" ]]; then
+            :
+        else
+            move_config=false
+            ui_warn "could not convert $legacy_config to $mode_file (node is missing or the file is not valid JSON); the file is left in place"
+        fi
     fi
-    [[ -e "$legacy" ]] && mv "$legacy" "$backup/"
-    [[ -e "$legacy_config" ]] && mv "$legacy_config" "$backup/"
-    state_remove "$extensions/.fresh-start-state" "permission-gate.ts"
-    state_remove "$extensions/.fresh-start-state" "permissions.json"
+    mkdir -p "$backup"
+    if [[ -e "$legacy" ]]; then
+        mv "$legacy" "$backup/"
+        state_remove "$extensions/.fresh-start-state" "permission-gate.ts"
+    fi
+    if [[ "$move_config" == true && -e "$legacy_config" ]]; then
+        mv "$legacy_config" "$backup/"
+        state_remove "$extensions/.fresh-start-state" "permissions.json"
+    fi
+    PI_CHANGED=true
     ui_row "↻" "$UI_GREEN" "legacy gate" "moved to backups" "${backup/#$HOME/~}"
 }
 
-# An extension that became a folder (context-usage.ts -> context-usage/) must not load twice.
+# An extension that became a folder (context-usage.ts -> context-usage/) must not load twice. The .ts is
+# moved only when its folder is installed or is part of this run.
 migrate_file_to_folder() {
     local i=$1 name target_dir backup
     name="$(basename "${C_SOURCE[i]}")"
     target_dir="$(pi_target_dir "${C_KIND[i]}")"
     [[ -d "$(pi_source_path "$i")" && -f "$target_dir/$name.ts" ]] || return 0
+    [[ -d "$target_dir/$name" ]] || pi_planned "$i" || return 0
     if [[ "$DRY_RUN" == true ]]; then
         ui_row "↻" "$UI_GREEN" "${C_NAME[i]}.ts" "would move to backups" "replaced by ${C_NAME[i]}/"
         return 0
@@ -176,7 +220,20 @@ migrate_file_to_folder() {
     mkdir -p "$backup"
     mv "$target_dir/$name.ts" "$backup/$name.ts.$(date +%Y%m%d%H%M%S)"
     state_remove "$target_dir/.fresh-start-state" "$name.ts"
+    PI_CHANGED=true
     ui_row "↻" "$UI_GREEN" "${C_NAME[i]}.ts" "moved to backups" "replaced by ${C_NAME[i]}/"
+}
+
+# pi_migrations: the retired-extension and legacy-file migrations. setup runs this once per run, before the
+# first pi item, whenever the plan contains a pi item, whatever each item's action is.
+pi_migrations() {
+    local i
+    retire_extensions
+    migrate_permission_gate
+    for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+        [[ "${C_KIND[i]}" == pi-extension ]] && migrate_file_to_folder "$i"
+    done
+    return 0
 }
 
 # pi_run INDEX ACTION: ACTION is install | update | overwrite | current | keep.
@@ -191,6 +248,7 @@ pi_run() {
     detail="$(catalog_description "$i")"
 
     if [[ "$action" == current ]]; then
+        # Recording the state adopts an identical copy that an earlier installer left without one.
         [[ "$DRY_RUN" == true ]] || pi_record "$i"
         ui_row "✓" "$UI_DIM" "$name" "up to date" "$detail"
         RESULT_ALREADY+=("$name")
@@ -201,15 +259,11 @@ pi_run() {
         RESULT_KEPT+=("$name")
         return 0
     fi
-    if [[ ! -d "$(pi_dir)" ]]; then
+    # Skills live in their own folder and create it. Extensions and prompts need the agent folder.
+    if [[ "$kind" != pi-skill && ! -d "$(pi_dir)" ]]; then
         ui_row "✗" "$UI_RED" "$name" "no pi folder" "$(pi_dir) is missing; install pi first (https://pi.dev)"
         RESULT_FAILED+=("$name")
         return 1
-    fi
-    if [[ "$kind" == pi-extension ]]; then
-        retire_extensions
-        [[ "$name" == permission-gate ]] && migrate_permission_gate
-        migrate_file_to_folder "$i"
     fi
 
     case "$action" in
@@ -235,7 +289,8 @@ pi_run() {
     RESULT_CHANGED+=("$name")
 }
 
-# pi_package_run INDEX: installs the pinned npm package through pi.
+# pi_package_run INDEX: installs the pinned npm package through pi. Packages that pi already lists at this
+# source are reported as already set up by setup before this runs.
 pi_package_run() {
     local i=$1 name="${C_NAME[$1]}" source="${C_SOURCE[$1]}" detail log
     detail="$(catalog_description "$i")"

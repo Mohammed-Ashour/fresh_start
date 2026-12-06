@@ -28,7 +28,7 @@ Exit status: `0` success, `1` an item failed, `2` usage error (unknown name or o
 
 ### Picker and status
 
-Run `./setup` in a terminal. Categories fold open with `e<n>`. A number toggles its row, and a category number toggles all of its items. `a` selects all, `n` clears, and Enter shows the plan and asks to continue.
+Run `./setup` in a terminal. The picker is one flat list with a header row per category, numbered like the items. A number toggles its row (a category header toggles all of its items), and a category name such as `editor` does the same. `a` selects all, `n` clears, `<` and `>` change page, Enter shows the plan and asks to continue, and `q` quits. The key line at the top always lists these keys.
 
 Each item shows one status:
 
@@ -43,6 +43,8 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 - Selecting an item also selects what it requires. `mini-agents` requires `pi-web-access`, and the skills list their dependencies. The plan shows them.
 - Pi items go to `PI_CODING_AGENT_DIR` (default `~/.pi/agent`) and `PI_SKILLS_DIR` (default `~/.agents/skills`). `HOME` is respected for the machine items.
 - `mini-agents` PR reviews need an authenticated GitHub CLI; the installer warns when `gh` is missing or signed out.
+- Local changes are never replaced without `--force`. A run lists the kept items and says how to replace them.
+- When an item fails, the items in the same run that require it are skipped, listed once with the reason, and the run exits `1`. Homebrew failing skips every brew item this way.
 
 ## Categories
 
@@ -50,7 +52,7 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 |----------|----------|
 | `core` | Homebrew, Zsh, Oh My Zsh, Powerlevel10k, Git |
 | `dev-tools` | VS Code, lazygit, fzf, tmux |
-| `zed` | Zed editor, bundled settings |
+| `editor` | Zed editor, bundled settings |
 | `productivity` | Ghostty, Ghostty keybindings, Rectangle, Obsidian, Zen Browser, Bitwarden |
 | `kubernetes` | Docker Desktop, lazydocker, kubectl, Helm, Minikube, K9s |
 | `cli-tools` | bat, eza, ripgrep, zellij |
@@ -59,7 +61,7 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 
 ## Pi Skills
 
-Each skill is a folder with a `SKILL.md` (plus optional `references/`, `agents/`, and `scripts/`) that is copied into `~/.agents/skills/`. Its description comes from the `SKILL.md` front matter.
+Each skill is a folder with a `SKILL.md` (plus optional `references/`, `agents/`, and `scripts/`) that is copied into `~/.agents/skills/`, which the install creates, so skills install even without the pi agent folder. Its description comes from the `SKILL.md` front matter.
 
 ```bash
 ./setup install grill-me             # one skill
@@ -112,7 +114,7 @@ Existing `~/.p10k.zsh` files are preserved. Installing the item sets the `ZSH_TH
 
 ## Pi Extensions
 
-Extensions are copied into `~/.pi/agent/extensions/`. The `/commit` and `/pr` prompt templates from `pi-extensions/prompts/` are copied into `~/.pi/agent/prompts/`. The `pi-web-access` package is installed through `pi` at the version pinned in the catalog. Pinned versions are deliberate; bump them on purpose.
+Extensions are copied into `~/.pi/agent/extensions/`. The `/commit` and `/pr` prompt templates from `pi-extensions/prompts/` are copied into `~/.pi/agent/prompts/`. The `pi-web-access` package is installed through `pi` at the version pinned in the catalog; when `pi list` already shows that source, it is reported as up to date and not reinstalled. Pinned versions are deliberate; bump them on purpose.
 
 ```bash
 ./setup install pi-extensions            # every extension, both prompts, and pi-web-access
@@ -214,7 +216,7 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 | Job | Runner | Checks |
 |-----|--------|--------|
 | `shell` | Ubuntu | `bash -n` and shellcheck (`-x`) on `setup`, `lib/`, and every tracked `*.sh` |
-| `installer` | macOS | `scripts/check-installer-dry-run.sh`: help, list, and a dry run of every category and every catalog item in temporary HOME and Pi folders. brew, curl, sudo, chsh, git, pi, and similar commands are shimmed to fail, so only read-only probes run. Then `./setup install pi-extensions --dry-run` and `pi-skills` |
+| `installer` | macOS | `scripts/check-installer-dry-run.sh`: help, list, and a dry run of every category and every catalog item in temporary HOME and Pi folders. brew, curl, sudo, chsh, git, pi, and similar commands are shimmed to fail, so only read-only probes run. Then `./setup install pi-extensions --dry-run` and `pi-skills`. `scripts/check-installer-real-run.sh` then runs `./setup install` for real in temporary folders with shimmed brew (absent), curl, git, pi and gh: an offline Homebrew download must fail without touching `.zprofile`, a skill installs with no pi agent folder, a config line is appended to a file without a trailing newline, retired auto-mode is removed, and a re-run reports up to date |
 | `extensions` | Ubuntu | Node 22, `pi` 1.7.0 and TypeScript 7.0.2 installed globally, then `pi-extensions/test.sh` with a temporary agent folder (one web test is skipped without pi-web-access) |
 | `repo` | Ubuntu | catalog validation (unique names, every extension, skill, and prompt listed, requirements exist), skill front matter matches folder names, README rows match the catalog, Zed settings parse as JSONC, `zsh -n` on the Powerlevel10k config |
 
@@ -223,6 +225,7 @@ Run the same checks locally:
 ```bash
 scripts/check-shell.sh                   # needs shellcheck: brew install shellcheck
 scripts/check-installer-dry-run.sh       # changes nothing; uses temporary folders
+scripts/check-installer-real-run.sh      # macOS; runs ./setup for real in temporary folders with shimmed commands
 scripts/check-repo.sh                    # needs node and zsh
 TSC="$(command -v tsc)" pi-extensions/test.sh   # needs pi on PATH (npm i -g @earendil-works/pi-coding-agent@1.7.0)
 ```

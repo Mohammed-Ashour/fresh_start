@@ -151,7 +151,7 @@ Escalation is a cost guard. A routed, read-only agent is retried once on the nex
 
 Sonnet 5.5 is never used, in any spelling: routing skips it, the model menu hides it, an explicit request for it is refused, and a parent on Sonnet 5.5 falls back to another model. That block can't be removed. `deny` blocks only routing; an explicit or saved model is used as chosen. Blocking the newest version of a family never falls back to an older one.
 
-This replaces the earlier `auto-mode` extension. `./setup install pi-extensions` (or `./setup update`) removes an installed copy. Its `~/.pi/agent/auto-mode.json` and `auto-mode-stats.json` are no longer read; re-add any blocks with `/mini-agents deny add`.
+This replaces the earlier `auto-mode` extension. Any `./setup install` or `./setup update` run that includes a pi item removes an installed copy, even when that item is already up to date. Its `~/.pi/agent/auto-mode.json` and `auto-mode-stats.json` are no longer read; re-add any blocks with `/mini-agents deny add`.
 
 ```text
 /mini-agents deny                         list blocks and the built-in Sonnet 5.5 block

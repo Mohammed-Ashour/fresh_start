@@ -70,6 +70,10 @@ for (const item of items) {
     if (!rows.some((row) => row[0] === required)) fail(`${item.name} requires ${required}, which is not in the catalog`);
   }
 }
+// A name typed on the command line is either an item or a category; the same name for both would hide one.
+for (const category of catalogCategories) {
+  if (names.has(category)) fail(`category "${category}" has the same name as an item; rename one of them`);
+}
 for (const category of catalogCategories) {
   if (!readmeCategories.split("\n").some((line) => line.startsWith(`| \`${category}\` |`))) {
     fail(`README has no \`${category}\` category row`);

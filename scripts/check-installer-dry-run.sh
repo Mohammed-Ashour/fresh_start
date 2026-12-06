@@ -5,7 +5,7 @@
 # Runs the help, list, and dry-run commands for every category and every catalog item, in temporary
 # HOME, Pi agent, and skills folders. Commands that could change the machine (brew, curl, sudo, chsh,
 # git, pi, ...) are shimmed: they log and fail, so an accidental call fails this check. Only the
-# read-only probes `brew list --cask` and `gh auth status` may run. Afterwards the temporary folders
+# read-only probes `brew list --cask`, `gh auth status` and `pi list` may run. Afterwards the temporary folders
 # must still be empty.
 #
 # Usage: scripts/check-installer-dry-run.sh
@@ -32,6 +32,8 @@ echo "$name \$*" >> "$LOG"
 # \`gh auth status\` (signed out). A real gh would write ~/.local/state/gh/device-id.
 if [[ "$name" == brew && "\$1" == list ]]; then exit 1; fi
 if [[ "$name" == gh && "\$1" == auth && "\$2" == status ]]; then exit 1; fi
+# pi list is read-only: it prints the configured packages, and none are configured here.
+if [[ "$name" == pi && "\$1" == list ]]; then exit 0; fi
 exit 97
 SHIM
     chmod +x "$SHIMS/$name"
@@ -95,7 +97,7 @@ expect_fail 2 install not-a-real-item --dry-run
 expect_fail 2 --dry-run
 expect_fail 2 list not-a-category
 
-unexpected="$(grep -vE '^(brew list --cask |gh auth status)' "$LOG" || true)"
+unexpected="$(grep -vE '^(brew list --cask |gh auth status|pi list$)' "$LOG" || true)"
 if [[ -n "$unexpected" ]]; then
     echo "FAIL: dry run called commands that can change the machine:" >&2
     echo "$unexpected" >&2

@@ -40,8 +40,8 @@ flowchart TD
 - `lib/catalog.tsv`: every installable item, one row each (name, category, kind, probe, source, requires, description). Pi extension and prompt descriptions live here; skill descriptions come from `SKILL.md`.
 - `lib/catalog.sh`: loads the catalog, resolves item and category names with requirements, suggests close names for typos.
 - `lib/system-items.sh`: formula, cask, config, and special-function items (Homebrew, Zsh, Oh My Zsh, Powerlevel10k, fzf, Ghostty keybindings) and the shared dry-run helpers.
-- `lib/pi-items.sh`: copy tracking for pi extensions, skills, and prompts (one implementation), retired-extension and legacy-file migrations, and the pinned pi package.
-- `lib/installer-ui.sh`: output rows, confirmations, and the zero-dependency grouped picker.
+- `lib/pi-items.sh`: copy tracking for pi extensions, skills, and prompts (one implementation), the retired-extension and legacy-file migrations (run once per run when the plan has a pi item), and the pinned pi package.
+- `lib/installer-ui.sh`: output rows, confirmations, and the zero-dependency flat, paged picker (sized with `stty size`).
 - `pi-extensions/extensions/codex-accounts/index.ts`: asynchronous Pi extension factory, `/codex` and `/codex-usage`, session lifecycle events.
 - `pi-extensions/extensions/codex-accounts/tests/`: Node test runner fixtures. Network responses and OAuth approval are fake; credentials use temporary directories.
 

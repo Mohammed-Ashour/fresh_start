@@ -2,44 +2,44 @@
 # Columns are tab-separated; "-" means empty. Special kinds (special-function) use their own checks in lib/system-items.sh.
 # pi-skill descriptions come from each SKILL.md front matter.
 homebrew	core	special-function	-	-	-	Homebrew package manager (installs it if missing, then brew update)
-zsh	core	formula	zsh	zsh	-	Zsh shell
+zsh	core	formula	zsh	zsh	homebrew	Zsh shell
 zsh-default-shell	core	special-function	-	-	-	Make Zsh your default login shell
 oh-my-zsh	core	special-function	-	-	-	Oh My Zsh framework in ~/.oh-my-zsh
-git	core	formula	git	git	-	Git
-powerlevel10k	core	special-function	-	configs/zsh/p10k.zsh	-	Powerlevel10k theme with a minimal ~/.p10k.zsh
-lazygit	dev-tools	formula	lazygit	lazygit	-	Terminal UI for Git
-fzf	dev-tools	special-function	-	-	-	Fuzzy finder with its shell key bindings
-tmux	dev-tools	formula	tmux	tmux	-	Terminal multiplexer
-vscode	dev-tools	cask	/Applications/Visual Studio Code.app	visual-studio-code	-	Visual Studio Code
-zed	zed	cask	/Applications/Zed.app	zed	-	Zed editor
-zed-settings	zed	config	~/.config/zed/settings.json	configs/zed/settings.json	-	Bundled Zed settings, copied only when none exists
-ghostty	productivity	cask	/Applications/Ghostty.app	ghostty	-	Ghostty terminal
+git	core	formula	git	git	homebrew	Git
+powerlevel10k	core	special-function	-	configs/zsh/p10k.zsh	oh-my-zsh	Powerlevel10k theme with a minimal ~/.p10k.zsh
+lazygit	dev-tools	formula	lazygit	lazygit	homebrew	Terminal UI for Git
+fzf	dev-tools	special-function	-	-	homebrew	Fuzzy finder with its shell key bindings
+tmux	dev-tools	formula	tmux	tmux	homebrew	Terminal multiplexer
+vscode	dev-tools	cask	/Applications/Visual Studio Code.app	visual-studio-code	homebrew	Visual Studio Code
+zed	editor	cask	/Applications/Zed.app	zed	homebrew	Zed editor
+zed-settings	editor	config	~/.config/zed/settings.json	configs/zed/settings.json	-	Bundled Zed settings, copied only when none exists
+ghostty	productivity	cask	/Applications/Ghostty.app	ghostty	homebrew	Ghostty terminal
 ghostty-keybinds	productivity	special-function	-	-	-	Ghostty keybindings for reload_config and reset
-zen	productivity	cask	/Applications/Zen.app	zen	-	Zen Browser
-obsidian	productivity	cask	/Applications/Obsidian.app	obsidian	-	Obsidian notes
-rectangle	productivity	cask	/Applications/Rectangle.app	rectangle	-	Window snapping with keyboard shortcuts
-bitwarden	productivity	cask	/Applications/Bitwarden.app	bitwarden	-	Bitwarden password manager
-docker	kubernetes	cask	/Applications/Docker.app	docker	-	Docker Desktop
-lazydocker	kubernetes	formula	lazydocker	lazydocker	-	Terminal UI for Docker
-kubectl	kubernetes	formula	kubectl	kubectl	-	Kubernetes command-line client
-helm	kubernetes	formula	helm	helm	-	Kubernetes package manager
-minikube	kubernetes	formula	minikube	minikube	-	Single-node local Kubernetes cluster
-k9s	kubernetes	formula	k9s	derailed/k9s/k9s	-	Terminal UI for Kubernetes
-bat	cli-tools	formula	bat	bat	-	cat with syntax highlighting
-eza	cli-tools	formula	eza	eza	-	Modern ls replacement
-ripgrep	cli-tools	formula	rg	ripgrep	-	Fast recursive search (rg)
-zellij	cli-tools	formula	zellij	zellij	-	Terminal workspace and multiplexer
+zen	productivity	cask	/Applications/Zen.app	zen	homebrew	Zen Browser
+obsidian	productivity	cask	/Applications/Obsidian.app	obsidian	homebrew	Obsidian notes
+rectangle	productivity	cask	/Applications/Rectangle.app	rectangle	homebrew	Window snapping with keyboard shortcuts
+bitwarden	productivity	cask	/Applications/Bitwarden.app	bitwarden	homebrew	Bitwarden password manager
+docker	kubernetes	cask	/Applications/Docker.app	docker	homebrew	Docker Desktop
+lazydocker	kubernetes	formula	lazydocker	lazydocker	homebrew	Terminal UI for Docker
+kubectl	kubernetes	formula	kubectl	kubectl	homebrew	Kubernetes command-line client
+helm	kubernetes	formula	helm	helm	homebrew	Kubernetes package manager
+minikube	kubernetes	formula	minikube	minikube	homebrew	Single-node local Kubernetes cluster
+k9s	kubernetes	formula	k9s	derailed/k9s/k9s	homebrew	Terminal UI for Kubernetes
+bat	cli-tools	formula	bat	bat	homebrew	cat with syntax highlighting
+eza	cli-tools	formula	eza	eza	homebrew	Modern ls replacement
+ripgrep	cli-tools	formula	rg	ripgrep	homebrew	Fast recursive search (rg)
+zellij	cli-tools	formula	zellij	zellij	homebrew	Terminal workspace and multiplexer
 ask-questions	pi-extensions	pi-extension	-	pi-extensions/extensions/ask-questions.ts	-	Multi-question picker tool
 latest-model	pi-extensions	pi-extension	-	pi-extensions/extensions/latest-model	-	Keeps your model on the newest version of its family
 context-usage	pi-extensions	pi-extension	-	pi-extensions/extensions/context-usage	-	Context bar in the footer and a detailed /context view
 diff-review	pi-extensions	pi-extension	-	pi-extensions/extensions/diff-review	-	/diff-review: review a git diff in the TUI
 diff-review-web	pi-extensions	pi-extension	-	pi-extensions/extensions/diff-review-web	-	/diff-review-web: review a git diff in the browser
 exit-command	pi-extensions	pi-extension	-	pi-extensions/extensions/exit-command.ts	-	/exit as an alias for /quit
+pi-web-access	pi-extensions	pi-package	-	npm:pi-web-access@0.48.0	-	Web search and fetch for pi (npm package, pinned)
 mini-agents	pi-extensions	pi-extension	-	pi-extensions/extensions/mini-agents	pi-web-access	/mini-agents and model-managed named background agents
 permission-gate	pi-extensions	pi-extension	-	pi-extensions/extensions/permission-gate	-	Safe mode: blocks catastrophic commands, asks only for risky ones
 share-local	pi-extensions	pi-extension	-	pi-extensions/extensions/share-local.ts	-	/share-local: export the session to HTML
 codex-accounts	pi-extensions	pi-extension	-	pi-extensions/extensions/codex-accounts	-	Multi-account ChatGPT/Codex sign-in, rotation, and usage
-pi-web-access	pi-extensions	pi-package	-	npm:pi-web-access@0.48.0	-	Web search and fetch for pi (npm package, pinned)
 commit-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/commit.md	-	/commit: Conventional Commits for the current changes
 pr-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/pr.md	-	/pr: push the branch and open a pull request
 agdr-decide	pi-skills	pi-skill	-	pi-skills/skills/agdr-decide	-	-

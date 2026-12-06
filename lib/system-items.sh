@@ -29,6 +29,8 @@ append_line_if_missing() {
     else
         mkdir -p "$(dirname "$file")"
         touch "$file"
+        # A file that ends without a newline would join its last line with this one.
+        if [[ -s "$file" && -n "$(tail -c 1 "$file")" ]]; then printf '\n' >> "$file"; fi
         printf '%s\n' "$line" >> "$file"
     fi
 }
@@ -42,7 +44,10 @@ get_macos_arch() {
 }
 
 get_homebrew_bin() {
-    if [[ -x "/opt/homebrew/bin/brew" ]]; then
+    # HOMEBREW_PREFIX (exported by brew shellenv) names the prefix outright.
+    if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then
+        echo "$HOMEBREW_PREFIX/bin/brew"
+    elif [[ -x "/opt/homebrew/bin/brew" ]]; then
         echo "/opt/homebrew/bin/brew"
     elif [[ -x "/usr/local/bin/brew" ]]; then
         echo "/usr/local/bin/brew"
@@ -131,26 +136,26 @@ special_homebrew_installed() {
 }
 
 special_homebrew_install() {
-    local brew_bin shellenv_line
-    if command -v brew >/dev/null 2>&1; then
-        return 0
-    fi
-    if [[ "$DRY_RUN" == true ]]; then
-        # The dry run prints this command text; nothing expands here.
-        # shellcheck disable=SC2016
-        printf '      Would run: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"\n'
-    else
-        /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || return 1
-    fi
+    local brew_bin shellenv_line script
+    command -v brew >/dev/null 2>&1 && return 0
     brew_bin="$(get_homebrew_bin)"
     # shellcheck disable=SC2016
     shellenv_line="eval \"\$($brew_bin shellenv)\""
-    append_line_if_missing "$shellenv_line" "$HOME/.zprofile"
     if [[ "$DRY_RUN" == true ]]; then
-        printf '      Would run: %s\n' "$shellenv_line"
-    else
-        eval "$($brew_bin shellenv)"
+        # shellcheck disable=SC2016
+        printf '      Would run: script="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" and /bin/bash -c "$script"\n'
+        printf '      Would append to %s after brew exists: %s\n' "$HOME/.zprofile" "$shellenv_line"
+        return 0
     fi
+    # The script is downloaded first, so a failed download never runs a partial script.
+    script="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || return 1
+    /bin/bash -c "$script" || return 1
+    if [[ ! -x "$brew_bin" ]]; then
+        ui_warn "Homebrew was not found at $brew_bin after its installer ran"
+        return 1
+    fi
+    append_line_if_missing "$shellenv_line" "$HOME/.zprofile"
+    eval "$("$brew_bin" shellenv)"
 }
 
 special_zsh_default_shell_installed() {
@@ -163,16 +168,22 @@ special_zsh_default_shell_install() {
 }
 
 special_oh_my_zsh_installed() {
-    [[ -d "$HOME/.oh-my-zsh" ]]
+    [[ -f "$HOME/.oh-my-zsh/oh-my-zsh.sh" ]]
 }
 
 special_oh_my_zsh_install() {
+    local script
     if [[ "$DRY_RUN" == true ]]; then
         # shellcheck disable=SC2016
-        printf '      Would run: sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended\n'
+        printf '      Would run: script="$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" and sh -c "$script" "" --unattended\n'
         return 0
     fi
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
+    script="$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" || return 1
+    sh -c "$script" "" --unattended || return 1
+    if ! special_oh_my_zsh_installed; then
+        ui_warn "Oh My Zsh was not found at ~/.oh-my-zsh after its installer ran"
+        return 1
+    fi
 }
 
 p10k_dir() {
@@ -187,6 +198,11 @@ special_powerlevel10k_install() {
     local i=$1 dir zshrc="$HOME/.zshrc" source
     source="$ROOT/${C_SOURCE[i]}"
     dir="$(p10k_dir)"
+    # The themes folder lives inside Oh My Zsh, so it is created only once Oh My Zsh is confirmed.
+    if [[ "$DRY_RUN" != true ]] && ! special_oh_my_zsh_installed; then
+        ui_warn "Oh My Zsh is missing: ./setup install oh-my-zsh"
+        return 1
+    fi
     if [[ ! -d "$dir" ]]; then
         if [[ "$DRY_RUN" == true ]]; then
             printf '      Would run: git clone --depth=1 https://github.com/romkatv/powerlevel10k.git %s\n' "$dir"
@@ -208,7 +224,7 @@ special_powerlevel10k_install() {
         if grep -Eq '^[[:space:]]*ZSH_THEME=' "$zshrc"; then
             sed -i '' 's|^[[:space:]]*ZSH_THEME=.*$|ZSH_THEME="powerlevel10k/powerlevel10k"|' "$zshrc"
         else
-            printf '%s\n' 'ZSH_THEME="powerlevel10k/powerlevel10k"' >> "$zshrc"
+            append_line_if_missing 'ZSH_THEME="powerlevel10k/powerlevel10k"' "$zshrc"
         fi
     fi
     append_line_if_missing '[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh' "$zshrc"

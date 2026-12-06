@@ -92,7 +92,7 @@ category_label() {
     case "$1" in
         core) printf 'Core' ;;
         dev-tools) printf 'Development tools' ;;
-        zed) printf 'Zed' ;;
+        editor) printf 'Editor' ;;
         productivity) printf 'Productivity' ;;
         kubernetes) printf 'Kubernetes' ;;
         cli-tools) printf 'CLI tools' ;;
