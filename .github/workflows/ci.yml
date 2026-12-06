@@ -96,9 +96,6 @@ jobs:
     if: needs.changes.outputs.extensions == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      # Tests that read the agent folder use this temporary one, never the runner's ~/.pi.
-      PI_CODING_AGENT_DIR: ${{ runner.temp }}/pi-agent
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -107,7 +104,10 @@ jobs:
       - name: Install pi and TypeScript
         run: npm i -g @earendil-works/pi-coding-agent@1.7.0 typescript@7.0.2
       - name: Extension tests and type check
+        # Tests that read the agent folder use a temporary one, never the runner's ~/.pi.
+        # The runner context isn't allowed in job-level env, so set it here.
         run: |
+          export PI_CODING_AGENT_DIR="$RUNNER_TEMP/pi-agent"
           mkdir -p "$PI_CODING_AGENT_DIR"
           TSC="$(command -v tsc)" pi-extensions/test.sh
 
