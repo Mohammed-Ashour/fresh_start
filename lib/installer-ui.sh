@@ -72,7 +72,7 @@ ui_confirm() {
 ui_pick() {
     local ngroups=${#PICK_GROUP_LABELS[@]} nitems=${#PICK_ITEM_VALUE[@]}
     local -a marks expanded row_kind row_index
-    local g i r idx total selected box fold detail max_detail token input error="" page=0
+    local g i r idx total selected value box fold detail max_detail token input error="" page=0
     local nrows width height page_size page_count start end count_marked any_collapsed number
 
     for ((g = 0; g < ngroups; g++)); do expanded[g]=0; done

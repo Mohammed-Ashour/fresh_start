@@ -181,7 +181,7 @@ migrate_file_to_folder() {
 
 # pi_run INDEX ACTION: ACTION is install | update | overwrite | current | keep.
 pi_run() {
-    local i=$1 action=$2 kind name target_name target_dir target_path source_path detail verb glyph
+    local i=$1 action=$2 kind name target_name target_dir target_path source_path detail verb dry_verb glyph
     kind="${C_KIND[i]}"
     name="${C_NAME[i]}"
     target_name="$(basename "${C_SOURCE[i]}")"
@@ -213,11 +213,12 @@ pi_run() {
     fi
 
     case "$action" in
-        install) glyph="+"; verb="install"; [[ "$DRY_RUN" == true ]] && verb="would install" || verb="installed" ;;
-        update) glyph="↑"; [[ "$DRY_RUN" == true ]] && verb="would update" || verb="updated" ;;
-        overwrite) glyph="↻"; [[ "$DRY_RUN" == true ]] && verb="would overwrite" || verb="overwritten" ;;
+        install) glyph="+"; verb=installed; dry_verb="would install" ;;
+        update) glyph="↑"; verb=updated; dry_verb="would update" ;;
+        overwrite) glyph="↻"; verb=overwritten; dry_verb="would overwrite" ;;
         *) return 1 ;;
     esac
+    [[ "$DRY_RUN" == true ]] && verb="$dry_verb"
     if [[ "$DRY_RUN" != true ]]; then
         mkdir -p "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }
         rm -rf "${target_path:?}"
