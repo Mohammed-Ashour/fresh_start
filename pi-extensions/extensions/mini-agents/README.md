@@ -12,13 +12,12 @@ Install this extension, then `/reload` or restart Pi. `/mini-agents` replaces `/
 /mini-agents --pr review: deep review https://github.com/owner/project/pull/368
 /mini-agents --web sources: compare pytest fixture scopes, cite primary sources
 /mini-agents --write --context parser: add the parser tests we discussed
-/mini-agents presets
 /mini-agents list
 /mini-agents peek 1
 /mini-agents message 1 also check validation failures
 /mini-agents reply 1 use the existing fixtures
 /mini-agents stop 1
-/mini-agents routing
+/mini-agents config
 ```
 
 Give each agent a name and purpose, separated by a colon. Roles are instructions, not separate types. Start two agents yourself or ask the main model to gather sources and countercheck them independently.
@@ -59,7 +58,7 @@ Optional `limits` stop an agent that uses too much:
 | `maxOutputTokens` | Output tokens, the same count as `↓` |
 | `maxMinutes` | Minutes for one execution. Capped at the 30-minute run limit, so it never raises it. Under five minutes it also means no escalation retry, since a retry needs five minutes left |
 
-Limits can be set globally (`/mini-agents routing limit`, or the routing panel), in a preset, or per call. A global limit is a ceiling: each field takes the smallest defined value among global, preset and call, so a preset or call can lower it but never raise it. Cost and output tokens are checked after each model response, so the response that crosses the limit is kept and the run stops after it. Tokens and cost add up across a run.
+Limits can be set globally (`/mini-agents config limit`, or the settings panel), in a preset, or per call. A global limit is a ceiling: each field takes the smallest defined value among global, preset and call, so a preset or call can lower it but never raise it. Cost and output tokens are checked after each model response, so the response that crosses the limit is kept and the run stops after it. Tokens and cost add up across a run.
 
 When a limit is reached, the child is aborted like a cancel, keeps the answer it has, and the run ends:
 
@@ -94,11 +93,8 @@ The glyph shows state: a spinner while running, `✓` done, `✗` failed, `■` 
 - `/mini-agents message <id> <text>` queues a message after current work or resumes a completed agent's existing conversation. If it is waiting for an answer, the message answers that question instead.
 - `/mini-agents reply <id> [answer]` answers a pending question, prompting for text if omitted. Questions notify the user and appear in the parent conversation without opening a modal.
 - `/mini-agents stop [id]` cancels work and closes the child's session. Without an ID, pick an agent. `stop all` closes all agents. Cancellation does not undo edits. On a finished agent it only closes the session and keeps its done or failed state. The dashboard's `s` never closes a finished agent, so follow-ups still work there.
-- `/mini-agents model` saves one model default, or `auto (by purpose)` to clear it. `/mini-agents deny [add|remove|clear] <globs>` blocks models for routing. See Model selection below.
-- `/mini-agents presets` lists built-in and user presets, one line each.
 - `/mini-agents help` shows syntax. Subcommands and flags autocomplete.
-- `/mini-agents routing` opens the routing settings: routing on or off, budget, free models, thinking per tier, blocked models, and global limits. Each change is saved at once. The panel previews the model and thinking level each tier gets now, with the parent model. A settings file that cannot be parsed is never overwritten; the panel shows the error instead.
-- `/mini-agents routing <setting>` changes one value and prints the summary: `on|off`, `budget <frugal|balanced|max>`, `free <on|off>`, `thinking <fast|default|strong> <level>`, `limit <maxCost|maxOutputTokens|maxMinutes> <value|off>`. Tab completes the words. Outside the terminal UI, bare `routing` prints the settings and the preview.
+- `/mini-agents config` opens the settings panel: model, routing, budget, free models, thinking per tier, blocked models, limits and presets. Every change is saved at once. See Settings below.
 
 The widget and dashboard never take keyboard input unless the dashboard or a panel is open. They update about once a second while agents run. Outside the terminal UI (print or RPC mode) they are not shown.
 
@@ -131,13 +127,51 @@ Model-created writable agents use the tool call's checked parent executor direct
 Each agent's model comes from the first of these that applies:
 
 1. `model` in the model tool's start call (`provider/model-id`), or a preset's `model`
-2. the saved default from `/mini-agents model`
+2. the saved model from `/mini-agents config model`
 3. purpose routing, when `routing` is on
 4. the parent session's model
 
 Routing picks a model and thinking level from the purpose text. Lookups and listings get a cheap, low-thinking model. Reviews, debugging and refactors get a strong, high-thinking one. It only uses the newest version of each model family, and it stays on the parent's provider when that provider has a fitting model. Routing never fails a start: any error or no pick uses the parent model. A settings file that can't be read is ignored with a warning. A model needs room for the conversation plus a quarter of its window (at least 16K) for what the child adds. Start results and `status` include `model`, `tier` and `thinking`.
 
-Settings live in `~/.pi/agent/mini-agents-models.json` next to the saved `model`. Change them with `/mini-agents routing`; the table is the reference. Missing or invalid values fall back to defaults, and a file that is not valid JSON is never overwritten. Thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
+Escalation is a cost guard. A routed, read-only agent is retried once on the next tier up, and only on its first execution with no messages from the parent. A fast agent that finishes with `Confidence: low` is retried on default. An agent that fails is retried from fast or default; strong is never retried, and a default agent that finishes with low confidence is not. Nothing is retried with less than five minutes of the 30-minute limit left. The retry reuses the purpose and the same run: same ID, with its tokens and cost added together. It never picks the model that just failed. If the retry fails, the first answer is kept: the run ends done with `confidence low` when the first attempt had finished, and the log and report note `retry on <model> failed: <reason>`. The run then shows the first model, without `escalated from`. Writers, follow-ups, and agents with an explicit or saved model never retry. A successful retry's result notes `escalated from <model>`, and the widget and dashboard show `↻` before the new model.
+
+Sonnet 5.5 is never used, in any spelling: routing skips it, the model menu hides it, an explicit request for it is refused, and a parent on Sonnet 5.5 falls back to another model. That block can't be removed. `deny` blocks only routing; an explicit or saved model is used as chosen. Blocking the newest version of a family never falls back to an older one.
+
+This replaces the earlier `auto-mode` extension. Any `./setup install` or `./setup update` run that includes a pi item removes an installed copy, even when that item is already up to date. Its `~/.pi/agent/auto-mode.json` and `auto-mode-stats.json` are no longer read; re-add any blocks with `/mini-agents config deny add`.
+
+## Settings
+
+`/mini-agents config` is the one settings command. In the terminal it opens a panel, and every change is saved at once:
+
+- **Model**: `auto (by purpose)`, or one saved model for every agent. Selecting it opens the searchable model list with `auto` first. Sonnet 5.5 is never listed.
+- **Routing**, **Budget**, **Include free models** and **Thinking** per tier: the keys in the table below.
+- **Blocked models**: Enter lists them. Select one to unblock it, or choose Add pattern to block a glob. Commas separate several patterns, and quotes are stripped.
+- **Limits**: `maxCost`, `maxOutputTokens` and `maxMinutes`. Enter sets one, and empty clears it.
+- **Presets**: a read-only list of built-in and user presets. Edit user presets in the settings file, then `/reload`.
+
+The panel previews the model and thinking level each tier gets now, with the parent model. A saved model gets a note that routing applies only when Model is `auto`. A settings file that cannot be parsed is never overwritten; the panel shows the error instead.
+
+Direct forms work in every mode, and tab completes the words. Outside the terminal UI, bare `config` prints the same settings and preview as text.
+
+```text
+/mini-agents config                                   panel in the terminal; prints settings and preview elsewhere
+/mini-agents config model <provider/id|auto>          save one model default, or auto (by purpose) to clear it
+/mini-agents config routing on|off
+/mini-agents config budget <frugal|balanced|max>
+/mini-agents config free on|off
+/mini-agents config thinking <fast|default|strong> <level>
+/mini-agents config limit <maxCost|maxOutputTokens|maxMinutes> <value|off>
+/mini-agents config deny                              list blocks and the built-in Sonnet 5.5 block
+/mini-agents config deny add *-preview*               block globs; shows which available models match
+/mini-agents config deny add *Claude Sonnet*, *luna*  commas separate patterns that contain spaces
+/mini-agents config deny remove *luna*
+/mini-agents config deny clear
+/mini-agents config presets
+```
+
+The earlier top-level `model`, `deny`, `routing` and `presets` commands were removed. Typing one prints a one-line pointer to its `config` form and changes nothing.
+
+The settings file is `~/.pi/agent/mini-agents-models.json`, next to the saved `model`. Change its values with `/mini-agents config`; the table is the reference. Missing or invalid values fall back to defaults, and a file that is not valid JSON is never overwritten. Thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -146,20 +180,6 @@ Settings live in `~/.pi/agent/mini-agents-models.json` next to the saved `model`
 | `budget` | `"balanced"` | `"frugal"`, `"balanced"` or `"max"`: how far up the model range each tier goes |
 | `includeFree` | `false` | Allow zero-priced models from providers that also sell priced ones |
 | `thinking` | `{"fast":"low","default":"medium","strong":"high"}` | Thinking level per tier |
-
-Escalation is a cost guard. A routed, read-only agent is retried once on the next tier up, and only on its first execution with no messages from the parent. A fast agent that finishes with `Confidence: low` is retried on default. An agent that fails is retried from fast or default; strong is never retried, and a default agent that finishes with low confidence is not. Nothing is retried with less than five minutes of the 30-minute limit left. The retry reuses the purpose and the same run: same ID, with its tokens and cost added together. It never picks the model that just failed. If the retry fails, the first answer is kept: the run ends done with `confidence low` when the first attempt had finished, and the log and report note `retry on <model> failed: <reason>`. The run then shows the first model, without `escalated from`. Writers, follow-ups, and agents with an explicit or saved model never retry. A successful retry's result notes `escalated from <model>`, and the widget and dashboard show `↻` before the new model.
-
-Sonnet 5.5 is never used, in any spelling: routing skips it, the model menu hides it, an explicit request for it is refused, and a parent on Sonnet 5.5 falls back to another model. That block can't be removed. `deny` blocks only routing; an explicit or saved model is used as chosen. Blocking the newest version of a family never falls back to an older one.
-
-This replaces the earlier `auto-mode` extension. Any `./setup install` or `./setup update` run that includes a pi item removes an installed copy, even when that item is already up to date. Its `~/.pi/agent/auto-mode.json` and `auto-mode-stats.json` are no longer read; re-add any blocks with `/mini-agents deny add`.
-
-```text
-/mini-agents deny                         list blocks and the built-in Sonnet 5.5 block
-/mini-agents deny add *-preview*          block globs; shows which available models match
-/mini-agents deny add *Claude Sonnet*, *luna*   commas separate patterns that contain spaces
-/mini-agents deny remove *luna*
-/mini-agents deny clear
-```
 
 ## Workspace and permissions
 

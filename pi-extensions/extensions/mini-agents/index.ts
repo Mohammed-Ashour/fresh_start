@@ -22,7 +22,7 @@ import {
 import { readGithubData, readGithubPr, readPrFile, type PrSnapshot } from "./github.ts";
 import { alwaysDenied, BUDGETS, keyOf, matchesAny, unquote, nextTier, parseSettings, pickModel, THINKING_LEVELS, TIERS, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
 import { limitHit, limitWarnings, LIMIT_KEYS, parseLimits, parsePresets, presetLines, resolveStart, type Limits, type PresetSet } from "./presets.ts";
-import { ROUTING_USAGE, routingOptions, routingPatch, routingPreview, routingState, routingSummary, type LimitKey, type RoutingState } from "./routing.ts";
+import { configOptions, routingPatch, routingPreview, routingState, routingSummary, SETTINGS_USAGE, type LimitKey, type RoutingState } from "./routing.ts";
 
 type State = "starting" | "running" | "done" | "failed" | "cancelled";
 export type Confidence = "high" | "medium" | "low";
@@ -142,6 +142,7 @@ const RETRY_RESERVE_MS = 5 * 60_000;
 const NO_OUTPUT = "_No output returned._";
 /** Model menu entry that clears the saved model. Has no slash, so it can't collide with a model. */
 const AUTO_MODEL = "auto";
+const AUTO_LABEL = "auto (by purpose)";
 
 export function makeJob(name: string, purpose: string): Job {
   return { name, instructions: purpose, state: "starting", activity: "Preparing", output: "", log: [], draft: "", inbox: [], tokens: 0, cost: 0 };
@@ -855,6 +856,24 @@ export async function waitForAnswer(
 const LIMIT_LABEL: Record<LimitKey, string> = {
   maxCost: "Limit: cost (USD)", maxOutputTokens: "Limit: output tokens", maxMinutes: "Limit: minutes",
 };
+/** Removed top-level subcommands. Each one gets a one-line pointer to its `config` form. Nothing runs. */
+const MOVED_COMMANDS = ["model", "deny", "routing", "presets"];
+function movedHint(parts: string[]): string {
+  const [command = "", ...rest] = parts;
+  const target = command === "routing" ? (["on", "off"].includes(rest[0] ?? "") ? ["routing", ...rest] : rest) : [command, ...rest];
+  return `/mini-agents ${parts.join(" ")} moved: use /mini-agents config${target.length ? ` ${target.join(" ")}` : ""}`;
+}
+/** The saved model as written in the settings file, or undefined for auto. */
+function savedModelOf(state: RoutingState): string | undefined {
+  const model = state.raw.model;
+  return typeof model === "string" && model ? model : undefined;
+}
+/** Block patterns from typed text: commas separate them when given, so a pattern may contain spaces; otherwise whitespace does. Quotes are stripped. */
+function blockPatterns(text: string): string[] {
+  const trimmed = text.trim();
+  return (trimmed.includes(",") ? trimmed.split(",") : trimmed.split(/\s+/)).map(unquote).filter(Boolean);
+}
+
 /** The routing words for one panel change, so the panel and the command share one validation path. */
 function panelWords(id: string, value: string): string[] {
   if (id === "routing") return [value];
@@ -1234,7 +1253,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
       if (modelId) throw new Error(`${modelId} is blocked: Sonnet 5.5 is never used. Pick another model.`);
       model = available.find((candidate) => !alwaysDenied(candidate));
     }
-    if (!model) throw new Error(`Model ${modelId || "default"} is unavailable. Use /mini-agents model or specify an available model.`);
+    if (!model) throw new Error(`Model ${modelId || "default"} is unavailable. Use /mini-agents config model or specify an available model.`);
     return {
       name, purpose, prompt: resolved.instructions ? `${purpose}\n\nPreset instructions: ${resolved.instructions}` : purpose,
       cwd: ctx.cwd, model, tier: routed?.tier, thinking: routed?.thinking || ctx.thinkingLevel || "medium",
@@ -1522,46 +1541,60 @@ export default function miniAgents(pi: ExtensionAPI): void {
   const help = [
     "/mini-agents                 dashboard of all agents (also Alt+M): ↑↓ select · Enter log · m message · r reply · s stop · x stop active",
     "/mini-agents [--preset <name>] [--write] [--web] [--pr] [--context] <name>: <purpose>",
-    "/mini-agents list | presets | model | deny [add|remove|clear] <globs> | help",
-    "/mini-agents routing                 settings panel: routing, budget, thinking, blocks, limits (each change saved at once)",
-    "/mini-agents routing on|off | budget <frugal|balanced|max> | free on|off | thinking <tier> <level> | limit <name> <value|off>",
+    "/mini-agents list | help",
+    "/mini-agents config          settings panel: model, routing, budget, free models, thinking, blocked models, limits, presets (each change saved at once)",
+    "/mini-agents config model <provider/id|auto> | routing on|off | budget <frugal|balanced|max> | free on|off",
+    "/mini-agents config thinking <fast|default|strong> <level> | limit <maxCost|maxOutputTokens|maxMinutes> <value|off>",
+    "/mini-agents config deny [add|remove|clear] <globs> | presets",
     "/mini-agents peek [id] | peek log [id] | peek close",
     "/mini-agents message <id> <text> | reply <id> <answer>",
     "/mini-agents stop [id|all]",
+    "Outside the terminal UI, bare config prints the settings and the tier preview.",
     "Read-only by default. --write uses the parent's checked tools in the shared checkout.",
     "Messages queue after current work, answer pending questions, or resume a completed conversation.",
   ];
-  /** Saved blocks, built-in block shown, and which available models a new pattern would catch. */
-  function denyCommand(tail: string, models: ModelInfo[]): string {
-    readDefaults(configPath);  // refuse to edit a malformed settings file
-    const trimmed = tail.trim();
-    const action = trimmed.split(/\s+/)[0] ?? "";
-    const argText = trimmed.slice(action.length).trim();
-    // Commas separate patterns when given, so a pattern may contain spaces; otherwise whitespace does.
-    // Quotes are optional and stripped: `"*astra*"` is the pattern `*astra*`.
-    const patterns = (argText.includes(",") ? argText.split(",") : argText.split(/\s+/)).map(unquote).filter(Boolean);
+
+  /** Adds, removes or clears blocks and returns notes about the change. The caller has checked `action`. */
+  function editBlocks(action: string, patterns: string[], models: ModelInfo[]): string[] {
     const saved = readSettings(configPath).deny;
     const notes: string[] = [];
-    const save = (list: string[]) => updateSettingsFile(configPath, { deny: list });
     if (action === "add" && patterns.length) {
-      save([...new Set([...saved, ...patterns])]);
+      updateSettingsFile(configPath, { deny: [...new Set([...saved, ...patterns])] });
       const hits = models.filter((m) => matchesAny(m, patterns)).map(keyOf);
       notes.push(hits.length ? `Matches now: ${hits.join(", ")}` : "Matches no available model yet; it applies when one appears.");
     } else if (action === "remove" && patterns.length) {
       const missing = patterns.filter((p) => !saved.includes(p));
-      save(saved.filter((p) => !patterns.includes(p)));
+      updateSettingsFile(configPath, { deny: saved.filter((p) => !patterns.includes(p)) });
       if (missing.length) notes.push(`Not in saved blocks: ${missing.join(", ")}`);
     } else if (action === "clear") {
-      save([]);
-    } else if (action) {
-      return "Usage: /mini-agents deny [add|remove|clear] <globs>, comma-separated if a pattern has spaces";
+      updateSettingsFile(configPath, { deny: [] });
     }
+    return notes;
+  }
+  /** `/mini-agents config deny`: lists the blocks, or adds, removes or clears them. Blocks apply to routing only. */
+  function denyCommand(tail: string, models: ModelInfo[]): string {
+    readDefaults(configPath);  // refuse to edit a malformed settings file
+    const trimmed = tail.trim();
+    const action = trimmed.split(/\s+/)[0] ?? "";
+    if (action && !["add", "remove", "clear"].includes(action)) {
+      return "Usage: /mini-agents config deny [add|remove|clear] <globs>, comma-separated if a pattern has spaces";
+    }
+    const notes = editBlocks(action, blockPatterns(trimmed.slice(action.length)), models);
     const list = readSettings(configPath).deny;
     return [...notes,
       `Blocked: ${list.length ? list.join(", ") : "none"}`,
       "Always blocked: Sonnet 5.5 in any spelling (built in)",
       "Blocks apply to purpose routing only. An explicit or saved model is used as chosen.",
     ].join("\n");
+  }
+  /** Saves the model default, or clears it for `auto`. Only an available model is accepted, and never Sonnet 5.5. */
+  function modelChange(value: string, available: ModelInfo[]): string {
+    if (value === AUTO_MODEL) { saveDefault(configPath, undefined); return `Mini-agent model: ${AUTO_LABEL}`; }
+    const model = available.find((candidate) => keyOf(candidate) === value);
+    if (!model) throw new Error(`${value} is not an available model. Use provider/model-id, or auto.`);
+    if (alwaysDenied(model)) throw new Error(`${value} is blocked: Sonnet 5.5 is never used. Pick another model.`);
+    saveDefault(configPath, value);
+    return `Mini-agent model: ${value}`;
   }
 
   /** Routing settings as saved. Throws, naming the file, when it cannot be parsed, so nothing is saved over it. */
@@ -1570,7 +1603,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
       readDefaults(configPath);
       return routingState(existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined);
     } catch (error) {
-      throw new Error(`${configPath} cannot be read (${error instanceof Error ? error.message : String(error)}). Fix or remove it; routing settings were not saved.`);
+      throw new Error(`${configPath} cannot be read (${error instanceof Error ? error.message : String(error)}). Fix or remove it; settings were not saved.`);
     }
   }
   /** Applies one routing change and returns the resulting summary. Bad words or an unreadable file save nothing. */
@@ -1578,11 +1611,25 @@ export default function miniAgents(pi: ExtensionAPI): void {
     updateSettingsFile(configPath, routingPatch(words, loadRouting()));
     return routingSummary(loadRouting());
   }
+  /** Everything `config` shows, as text: model, routing summary, tier preview, blocks and presets. */
+  function configText(ctx: ExtensionCommandContext): string {
+    const state = loadRouting();
+    const saved = savedModelOf(state);
+    return [
+      `Model: ${saved ?? AUTO_LABEL}`,
+      routingSummary(state),
+      ...routingPreview(ctx.modelRegistry.getAvailable() as ModelInfo[], ctx.model as ModelInfo | undefined, state.settings),
+      `Blocked: ${state.settings.deny.join(", ") || "none"}`,
+      "Presets:",
+      ...presetLines(presetConfig().set, webInstalled()).map((line) => `  ${line}`),
+      SETTINGS_USAGE,
+    ].join("\n");
+  }
   /**
-   * Settings panel: pi's settings list over the routing settings and global limits. Each change is saved at
-   * once, and the tier preview is recomputed from the saved settings.
+   * Settings panel: one list over the model, routing, blocks, limits and presets. Each change is saved at once,
+   * and the tier preview is recomputed from the saved settings.
    */
-  async function openRoutingPanel(ctx: ExtensionCommandContext): Promise<void> {
+  async function openConfigPanel(ctx: ExtensionCommandContext): Promise<void> {
     const initial = loadRouting();
     const models = ctx.modelRegistry.getAvailable() as ModelInfo[];
     const parent = ctx.model as ModelInfo | undefined;
@@ -1591,13 +1638,22 @@ export default function miniAgents(pi: ExtensionAPI): void {
       let preview: string[] = [];
       let notice = "";
       const values = (): Record<string, string> => ({
+        model: savedModelOf(state) ?? AUTO_LABEL,
         routing: state.settings.routing ? "on" : "off",
         budget: state.settings.budget,
         free: state.settings.includeFree ? "on" : "off",
         ...Object.fromEntries(TIERS.map((tier) => [`thinking.${tier}`, state.settings.thinking[tier]])),
         blocked: state.settings.deny.length ? `${state.settings.deny.length} blocked` : "none",
         ...Object.fromEntries(LIMIT_KEYS.map((key) => [key, state.limits[key] === undefined ? "off" : String(state.limits[key])])),
+        presets: `${Object.keys(presetConfig().set.presets).length} · Enter lists`,
       });
+      const modelMenu = (close: (value?: string) => void): Component & Focusable => {
+        const items: SelectItem[] = [{ value: AUTO_MODEL, label: AUTO_LABEL },
+          ...models.filter((model) => !alwaysDenied(model)).map((model) => ({ value: keyOf(model), label: keyOf(model) }))];
+        const menu = createSearchMenu("Mini-agent model", items, theme, close, () => tui.requestRender());
+        menu.focused = true;
+        return menu;
+      };
       const limitEditor = (current: string, close: (value?: string) => void): Component => {
         const input = new Input({ placeholder: "number, or empty to clear" });
         input.setValue(current === "off" ? "" : current);
@@ -1611,16 +1667,61 @@ export default function miniAgents(pi: ExtensionAPI): void {
           invalidate: () => input.invalidate(),
         };
       };
-      const blockedList = (patterns: string[], close: () => void): Component => ({
-        render: (width: number) => [
-          theme.fg("accent", "Blocked models: routing never picks these"),
-          ...(patterns.length ? patterns : ["none"]).map((pattern) => `  ${pattern}`),
-          theme.fg("muted", "Add with /mini-agents deny add <glob>, remove with /mini-agents deny remove <glob>. Any key closes."),
+      /** Select a pattern to unblock it, or add one. Every change is saved at once and the panel is refreshed. */
+      const blockedMenu = (close: () => void): Component => {
+        let index = 0;
+        let message = "";
+        let adding: Input | undefined;
+        const run = (action: string, patterns: string[]): void => {
+          try { message = editBlocks(action, patterns, models).join(" "); } catch (error) { message = error instanceof Error ? error.message : String(error); }
+          reload();
+        };
+        const addInput = (): Input => {
+          const input = new Input({ placeholder: "glob, or several separated by commas" });
+          input.focused = true;
+          input.onSubmit = (text) => { adding = undefined; if (text.trim()) run("add", blockPatterns(text)); };
+          input.onEscape = () => { adding = undefined; };
+          return input;
+        };
+        return {
+          render: (width: number): string[] => {
+            const patterns = state.settings.deny;
+            const rows = [...patterns, "+ Add pattern"].map((text, i) => i === index ? theme.fg("accent", `→ ${text}`) : `  ${text}`);
+            return [
+              theme.fg("accent", "Blocked models: routing never picks these"),
+              ...(patterns.length ? [] : ["  none saved"]),
+              ...rows,
+              ...(adding ? adding.render(width) : []),
+              theme.fg("muted", message),
+              theme.fg("muted", adding ? "Enter adds · Esc cancels" : "Enter removes the selected pattern or adds one · Esc goes back"),
+            ].map((line) => truncateToWidth(line, width));
+          },
+          handleInput: (data: string): void => {
+            if (adding) { adding.handleInput(data); return; }
+            const count = state.settings.deny.length;
+            if (matchesKey(data, Key.up)) index = Math.max(0, index - 1);
+            else if (matchesKey(data, Key.down)) index = Math.min(count, index + 1);
+            else if (matchesKey(data, Key.enter)) {
+              if (index === count) adding = addInput();
+              else run("remove", [state.settings.deny[index]!]);
+              index = Math.min(index, state.settings.deny.length);
+            } else if (matchesKey(data, Key.escape)) close();
+          },
+          invalidate: (): void => {},
+        };
+      };
+      const presetsView = (close: () => void): Component => ({
+        render: (width: number): string[] => [
+          theme.fg("accent", "Presets"),
+          ...presetLines(presetConfig().set, webInstalled()).map((line) => `  ${line}`),
+          ...wrapTextWithAnsi(theme.fg("muted", `Use with --preset <name>. Edit user presets under "presets" in ${configPath}, then /reload. Any key closes.`), width),
         ].map((line) => truncateToWidth(line, width)),
         handleInput: () => close(),
         invalidate: () => {},
       });
       const items: SettingItem[] = [
+        { id: "model", label: "Model", currentValue: "", description: "auto (by purpose) picks each agent's model from its purpose. Choose a model to use it for every agent.",
+          submenu: (_value, close) => modelMenu(close) },
         { id: "routing", label: "Routing", values: ["on", "off"], currentValue: "", description: "Pick each agent's model and thinking level from its purpose. Off uses the parent model." },
         { id: "budget", label: "Budget", values: [...BUDGETS], currentValue: "", description: "How far up the model range each tier goes: frugal, balanced or max." },
         { id: "free", label: "Include free models", values: ["off", "on"], currentValue: "", description: "Allow zero-priced models from providers that also sell priced ones." },
@@ -1628,11 +1729,14 @@ export default function miniAgents(pi: ExtensionAPI): void {
           id: `thinking.${tier}`, label: `Thinking: ${tier}`, values: [...THINKING_LEVELS], currentValue: "",
           description: `Thinking level for ${tier} agents.`,
         })),
-        { id: "blocked", label: "Blocked models", currentValue: "", description: "Enter lists the blocked models.", submenu: (_value, close) => blockedList(state.settings.deny, close) },
+        { id: "blocked", label: "Blocked models", currentValue: "", description: "Enter lists the blocked models. Select one to unblock it, or add a pattern.",
+          submenu: (_value, close) => blockedMenu(close) },
         ...LIMIT_KEYS.map((key): SettingItem => ({
           id: key, label: LIMIT_LABEL[key], currentValue: "", description: "Ceiling for every agent. Enter sets it; empty clears it.",
           submenu: (value, close) => limitEditor(value, close),
         })),
+        { id: "presets", label: "Presets", currentValue: "", description: "Built-in and user presets. Enter lists them; user presets are edited in the settings file.",
+          submenu: (_value, close) => presetsView(close) },
       ];
       // The list takes the theme this panel was given, the same way the model menu does.
       const listTheme: SettingsListTheme = {
@@ -1644,12 +1748,17 @@ export default function miniAgents(pi: ExtensionAPI): void {
       };
       const reload = (): void => {
         try { state = loadRouting(); } catch (error) { notice = error instanceof Error ? error.message : String(error); }
-        preview = routingPreview(models, parent, state.settings);
+        const saved = savedModelOf(state);
+        preview = [
+          ...(saved ? [`Saved model ${saved} is used for every agent. Choose auto (by purpose) to route again.`] : []),
+          ...routingPreview(models, parent, state.settings),
+        ];
         for (const [id, value] of Object.entries(values())) list.updateValue(id, value);
       };
       const list = new SettingsList(items, items.length, listTheme, (id, value) => {
         try {
-          changeRouting(panelWords(id, value));
+          if (id === "model") modelChange(value, models);
+          else changeRouting(panelWords(id, value));
           notice = "";
         } catch (error) {
           notice = error instanceof Error ? error.message : String(error);
@@ -1660,7 +1769,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
       return {
         capturesViewportInput: list.capturesViewportInput,
         render: (width: number): string[] => [
-          theme.fg("accent", "Mini-agent routing"),
+          theme.fg("accent", "Mini-agent settings"),
           ...list.render(width),
           "",
           ...preview.map((line) => theme.fg("muted", line)),
@@ -1672,16 +1781,31 @@ export default function miniAgents(pi: ExtensionAPI): void {
       };
     }, overlayOptions);
   }
-  /** `/mini-agents routing`: words change one setting. No words open the panel in the TUI, or print the settings and preview otherwise. */
-  async function routingCommand(ctx: ExtensionCommandContext, words: string[]): Promise<void> {
-    if (words.length) { ctx.ui.notify(changeRouting(words), "info"); return; }
-    if (ctx.mode !== "tui") {
-      const state = loadRouting();
-      const models = ctx.modelRegistry.getAvailable() as ModelInfo[];
-      ctx.ui.notify([routingSummary(state), ...routingPreview(models, ctx.model as ModelInfo | undefined, state.settings), ROUTING_USAGE].join("\n"), "info");
+  /**
+   * `/mini-agents config`. No words open the panel in the TUI, or print the settings otherwise. `model`, `routing`,
+   * `budget`, `free`, `thinking`, `limit`, `deny` and `presets` each change or show one part.
+   */
+  async function configCommand(ctx: ExtensionCommandContext, tail: string): Promise<void> {
+    const [sub = "", ...rest] = tail.split(/\s+/).filter(Boolean);
+    if (!sub) {
+      if (ctx.mode === "tui") await openConfigPanel(ctx);
+      else ctx.ui.notify(configText(ctx), "info");
       return;
     }
-    await openRoutingPanel(ctx);
+    if (sub === "model") {
+      if (rest.length !== 1) throw new Error("Usage: /mini-agents config model <provider/id|auto>");
+      ctx.ui.notify(modelChange(rest[0]!, ctx.modelRegistry.getAvailable() as ModelInfo[]), "info");
+      return;
+    }
+    if (sub === "routing") {
+      if (rest.length !== 1 || !["on", "off"].includes(rest[0]!)) throw new Error(`routing takes on or off. ${SETTINGS_USAGE}`);
+      ctx.ui.notify(changeRouting(rest), "info");
+      return;
+    }
+    if (["budget", "free", "thinking", "limit"].includes(sub)) { ctx.ui.notify(changeRouting([sub, ...rest]), "info"); return; }
+    if (sub === "deny") { ctx.ui.notify(denyCommand(tail.slice(sub.length), ctx.modelRegistry.getAvailable() as ModelInfo[]), "info"); return; }
+    if (sub === "presets") { ctx.ui.notify(presetLines(presetConfig().set, webInstalled()).join("\n"), "info"); return; }
+    throw new Error(`Unknown config setting "${sub}". ${SETTINGS_USAGE}`);
   }
 
   // Alt+M is not bound by Pi's defaults (see docs/keybindings.md). Rebind with the keybindings file if needed.
@@ -1695,28 +1819,29 @@ export default function miniAgents(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("mini-agents", {
-    description: "Named background agents: dashboard (no args), start, list, peek, message, reply, stop, model, deny, routing, help",
+    description: "Named background agents: dashboard (no args), start, list, peek, message, reply, stop, config, help",
     getArgumentCompletions(prefix) {
-      // `routing ...` completes its own words: the typed prefix is replaced by the full choice.
+      // `config ...` completes its own words: the typed prefix is replaced by the full choice.
       const words = prefix.split(/\s+/);
-      if (words[0] === "routing" && words.length > 1) {
+      if (words[0] === "config" && words.length > 1) {
         const typed = words.at(-1) ?? "";
-        const items = routingOptions(words.slice(1, -1)).filter((value) => value.startsWith(typed))
+        const items = configOptions(words.slice(1, -1)).filter((value) => value.startsWith(typed))
           .map((value) => ({ value: [...words.slice(0, -1), value].join(" "), label: value }));
         return items.length ? items : null;
       }
       if (/\s/.test(prefix)) return null;
-      const items = ["list", "presets", "peek", "message", "reply", "stop", "model", "deny", "routing", "help", "--preset", "--context", "--write", "--web", "--pr"]
+      const items = ["list", "config", "peek", "message", "reply", "stop", "help", "--preset", "--context", "--write", "--web", "--pr"]
         .filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value }));
       return items.length ? items : null;
     },
     async handler(args, ctx) {
-      // Routing works in every mode: bare opens the panel in the TUI and prints otherwise.
       const parts = args.trim().split(/\s+/).filter(Boolean);
-      if (parts[0] === "routing") {
-        try { await routingCommand(ctx, parts.slice(1)); } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
+      // Config works in every mode: bare opens the panel in the TUI and prints otherwise.
+      if (parts[0] === "config") {
+        try { await configCommand(ctx, args.trim().slice("config".length).trim()); } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
         return;
       }
+      if (MOVED_COMMANDS.includes(parts[0] ?? "")) { ctx.ui.notify(movedHint(parts), "warning"); return; }
       if (ctx.mode !== "tui") { ctx.ui.notify("/mini-agents requires Pi's terminal UI. Use the mini_agents tool in other modes.", "error"); return; }
       bindUI(ctx);
       skills = ctx.getSystemPromptOptions().skills || [];
@@ -1725,16 +1850,6 @@ export default function miniAgents(pi: ExtensionAPI): void {
         const [command, ...rest] = args.trim().split(/\s+/);
         if (command === "help") { ctx.ui.notify(help.join("\n"), "info"); return; }
         if (command === "list") { ctx.ui.notify([...runs.values()].map((run) => `#${run.id} ${run.job.name} · ${run.job.state} · ${run.task}${run.job.question ? ` · Question: ${run.job.question.text}` : ""}`).join("\n") || "No mini-agents yet.", "info"); return; }
-        if (command === "presets") { ctx.ui.notify(presetLines(presetConfig().set, webInstalled()).join("\n"), "info"); return; }
-        if (command === "model") {
-          const models = ctx.modelRegistry.getAvailable();
-          const items = [{ value: AUTO_MODEL, label: "auto (by purpose)" }, ...models.filter((model) => !alwaysDenied(model)).map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` }))];
-          const selected = await ctx.ui.custom<string | undefined>((tui, theme, _keys, done) => createSearchMenu("Mini-agent model", items, theme, done, () => tui.requestRender()));
-          if (selected === AUTO_MODEL) { saveDefault(configPath, undefined); ctx.ui.notify("Mini-agent model: auto (by purpose)", "info"); }
-          else if (selected) { saveDefault(configPath, selected); ctx.ui.notify(`Mini-agent model: ${selected}`, "info"); }
-          return;
-        }
-        if (command === "deny") { ctx.ui.notify(denyCommand(args.trim().slice(command.length), ctx.modelRegistry.getAvailable() as ModelInfo[]), "info"); return; }
         if (command === "peek" && rest[0] === "close") { peekTarget = undefined; refresh(); return; }
         if (["peek", "stop", "message", "reply"].includes(command)) {
           if (command === "stop" && rest[0] === "all") { for (const run of runs.values()) stop(run); return; }
@@ -1759,7 +1874,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
         for (let index = 0; index < words.length; index++) {
           if (words[index] !== "--preset") { tokens.push(words[index]!); continue; }
           preset = words[++index];
-          if (!preset) throw new Error("--preset needs a name. Use /mini-agents presets to list them.");
+          if (!preset) throw new Error("--preset needs a name. Use /mini-agents config presets to list them.");
         }
         const flags = new Set(tokens.filter((word) => ["--write", "--web", "--pr", "--context"].includes(word)));
         const request = tokens.filter((word) => !flags.has(word)).join(" ");

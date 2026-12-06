@@ -738,22 +738,13 @@ test("completed agents support full log inspection and one saved model default",
   const service = await modelServer();
   const h = commandHarness(service);
   try {
-    await command(h, "model");
+    await command(h, "config model mini-fixture/fixture");
     assert.deepEqual(extension.readDefaults(join(h.agentDir, "mini-agents-models.json")), { model: "mini-fixture/fixture" });
     await command(h, "reader: Inspect");
     await waitFor(() => h.reports.length === 1);
     await command(h, "peek log 1");
     assert.match(h.peeks.at(-1).join("\n"), /No actionable findings/);
-    assert.equal(h.menuCount, 1);
   } finally { await h.close(); }
-  // The model menu's auto entry clears the saved model so routing applies again.
-  const auto = commandHarness(await modelServer("success", { extraModel: true }), { menuQuery: "auto" });
-  try {
-    writeFileSync(join(auto.agentDir, "mini-agents-models.json"), JSON.stringify({ model: "mini-fixture/fixture" }));
-    await command(auto, "model");
-    assert.deepEqual(extension.readDefaults(join(auto.agentDir, "mini-agents-models.json")), {});
-    assert.equal(auto.notifications.at(-1).message, "Mini-agent model: auto (by purpose)");
-  } finally { await auto.close(); }
 });
 
 
@@ -873,113 +864,150 @@ test("deny command lists blocks, reports matches, and edits only the deny list",
   const h = commandHarness(await modelServer("success", { extraModel: true }));
   const settingsPath = join(h.agentDir, "mini-agents-models.json");
   try {
-    await command(h, "deny");
+    await command(h, "config deny");
     assert.match(h.notifications.at(-1).message, /Blocked: none\nAlways blocked: Sonnet 5\.5/);
-    await command(h, "deny add *-pro*");
+    await command(h, "config deny add *-pro*");
     assert.match(h.notifications.at(-1).message, /Matches now: mini-fixture\/fixture-pro/);
     assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*"]);
     // Quotes are stripped, also from patterns saved with quotes earlier.
-    await command(h, 'deny add "*-lite*"');
+    await command(h, 'config deny add "*-lite*"');
     assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*-lite*"]);
     writeFileSync(settingsPath, JSON.stringify({ deny: ['"*-pro*"'] }));
     assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*"]);
-    await command(h, "deny add *nothing*, *zzz* ");
+    await command(h, "config deny add *nothing*, *zzz* ");
     assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*nothing*", "*zzz*"]);
-    await command(h, "deny remove *zzz* *absent*");
+    await command(h, "config deny remove *zzz* *absent*");
     assert.match(h.notifications.at(-1).message, /Not in saved blocks: \*absent\*/);
     assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*nothing*"]);
-    await command(h, "deny bogus");
-    assert.match(h.notifications.at(-1).message, /^Usage: \/mini-agents deny/);
-    await command(h, "deny clear");
+    await command(h, "config deny bogus");
+    assert.match(h.notifications.at(-1).message, /^Usage: \/mini-agents config deny/);
+    await command(h, "config deny clear");
     assert.deepEqual(extension.readSettings(settingsPath).deny, []);
   } finally { await h.close(); }
 });
 
 
-test("routing subcommands save one setting each, print the summary, and reject bad values without saving", async () => {
+test("config subcommands save one setting each, print the summary, and reject bad values without saving", async () => {
   const h = commandHarness(await modelServer("success", { extraModel: true }));
   const settingsPath = join(h.agentDir, "mini-agents-models.json");
   try {
-    await command(h, "routing budget max");
+    await command(h, "config budget max");
     assert.equal(h.notifications.at(-1).message, "routing on · budget max · free models off · thinking fast low, default medium, strong high · blocked 0 · limits off");
-    await command(h, "routing off");
-    await command(h, "routing free on");
-    await command(h, "routing thinking strong xhigh");
-    await command(h, "routing limit maxMinutes 10");
-    await command(h, "routing limit maxCost 0.5");
-    await command(h, "routing limit maxCost off");
+    await command(h, "config routing off");
+    await command(h, "config free on");
+    await command(h, "config thinking strong xhigh");
+    await command(h, "config limit maxMinutes 10");
+    await command(h, "config limit maxCost 0.5");
+    await command(h, "config limit maxCost off");
     assert.equal(h.notifications.at(-1).message, "routing off · budget max · free models on · thinking fast low, default medium, strong xhigh · blocked 0 · limits maxMinutes 10");
     assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), {
       routing: false, budget: "max", includeFree: true, thinking: { fast: "low", default: "medium", strong: "xhigh" }, limits: { maxMinutes: 10 },
     });
     const saved = readFileSync(settingsPath, "utf8");
-    for (const bad of ["routing budget huge", "routing free maybe", "routing thinking nope high", "routing thinking fast turbo",
-      "routing limit maxCost -1", "routing limit maxOutputTokens 2.5", "routing limit tokens 5", "routing bogus", "routing budget"]) {
+    for (const bad of ["config budget huge", "config free maybe", "config thinking nope high", "config thinking fast turbo",
+      "config limit maxCost -1", "config limit maxOutputTokens 2.5", "config limit tokens 5", "config bogus", "config budget", "config routing maybe"]) {
       await command(h, bad);
       assert.equal(h.notifications.at(-1).level, "error", bad);
-      assert.match(h.notifications.at(-1).message, /Usage: \/mini-agents routing/, bad);
+      assert.match(h.notifications.at(-1).message, /Usage: \/mini-agents config/, bad);
       assert.equal(readFileSync(settingsPath, "utf8"), saved, bad);
     }
     const complete = h.commands.get("mini-agents").getArgumentCompletions;
-    assert.deepEqual(complete("routing bu").map((item) => item.value), ["routing budget"]);
-    assert.ok(complete("routing thinking strong ").some((item) => item.value === "routing thinking strong xhigh"));
+    assert.deepEqual(complete("config bu").map((item) => item.value), ["config budget"]);
+    assert.ok(complete("config thinking strong ").some((item) => item.value === "config thinking strong xhigh"));
+    assert.ok(complete("con").some((item) => item.value === "config"));
   } finally { await h.close(); }
 });
 
-test("bare routing prints the settings and a tier preview that follows the current budget", async () => {
+test("bare config prints the model, settings and a tier preview that follows the current budget", async () => {
   const h = commandHarness(await modelServer("success", { ladder: true }));
   const print = { ...h.context, mode: "print" };
   try {
-    await command(h, "routing", print);
+    await command(h, "config", print);
     const text = h.notifications.at(-1).message;
+    assert.match(text, /^Model: auto \(by purpose\)$/m);
     assert.match(text, /^routing on · budget balanced/m);
     assert.match(text, /^fast → fixture-lite · low$/m);
     assert.match(text, /^default → fixture-pro · medium$/m);
     assert.match(text, /^strong → fixture-max · high$/m);
-    await command(h, "routing budget max", print);
-    await command(h, "routing", print);
+    await command(h, "config budget max", print);
+    await command(h, "config", print);
     assert.match(h.notifications.at(-1).message, /^fast → fixture-pro · low$/m);
   } finally { await h.close(); }
 });
 
-test("routing commands never overwrite a settings file that cannot be parsed", async () => {
+test("config commands never overwrite a settings file that cannot be parsed", async () => {
   const h = commandHarness(await modelServer());
   const settingsPath = join(h.agentDir, "mini-agents-models.json");
   try {
     writeFileSync(settingsPath, "{ broken");
-    await command(h, "routing on");
+    await command(h, "config routing on");
     assert.equal(h.notifications.at(-1).level, "error");
     assert.match(h.notifications.at(-1).message, /cannot be read/);
-    await command(h, "routing");
+    await command(h, "config");
     assert.equal(h.notifications.at(-1).level, "error");
     assert.equal(readFileSync(settingsPath, "utf8"), "{ broken");
   } finally { await h.close(); }
 });
 
-test("the routing panel shows the settings and preview, and each key press saves at once", async () => {
+test("the settings panel shows every entry and preview, and each key press saves at once", async () => {
   const h = commandHarness(await modelServer("success", { ladder: true }));
   const settingsPath = join(h.agentDir, "mini-agents-models.json");
   const down = "\x1b[B";
+  const saved = () => JSON.parse(readFileSync(settingsPath, "utf8"));
   try {
-    // Enter on Routing switches it off; Esc closes.
-    h.overlayKeys.push(["\r", "\x1b"]);
-    await command(h, "routing");
+    // Enter on Routing (second row) switches it off; Esc closes.
+    h.overlayKeys.push([down, "\r", "\x1b"]);
+    await command(h, "config");
     const shown = h.peeks.at(-1).join("\n");
-    for (const text of ["Routing", "Budget", "Thinking: fast", "Blocked models", "Limit: cost (USD)", "fast → fixture-lite · low", "strong → fixture-max · high"]) {
+    for (const text of ["Model", "Routing", "Budget", "Thinking: fast", "Blocked models", "Limit: cost (USD)", "Presets", "fast → fixture-lite · low", "strong → fixture-max · high"]) {
       assert.match(shown, new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     }
-    assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), { routing: false });
-    // Down to Budget and Enter cycles balanced to max.
-    h.overlayKeys.push([down, "\r", "\x1b"]);
-    await command(h, "routing");
-    assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), { routing: false, budget: "max" });
-    // Seven rows down is maxCost: Enter opens the editor, typed text is saved, and bad text saves nothing.
-    h.overlayKeys.push([...Array(7).fill(down), "\r", "x", "\r", "\x1b"]);
-    await command(h, "routing");
-    assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), { routing: false, budget: "max" });
-    h.overlayKeys.push([...Array(7).fill(down), "\r", "0", ".", "5", "\r", "\x1b"]);
-    await command(h, "routing");
-    assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), { routing: false, budget: "max", limits: { maxCost: 0.5 } });
+    assert.deepEqual(saved(), { routing: false });
+    // Two rows down is Budget: Enter cycles balanced to max.
+    h.overlayKeys.push([down, down, "\r", "\x1b"]);
+    await command(h, "config");
+    assert.deepEqual(saved(), { routing: false, budget: "max" });
+    // Eight rows down is maxCost: Enter opens the editor, bad text saves nothing, a number is saved.
+    h.overlayKeys.push([...Array(8).fill(down), "\r", "x", "\r", "\x1b"]);
+    await command(h, "config");
+    assert.deepEqual(saved(), { routing: false, budget: "max" });
+    h.overlayKeys.push([...Array(8).fill(down), "\r", "0", ".", "5", "\r", "\x1b"]);
+    await command(h, "config");
+    assert.deepEqual(saved(), { routing: false, budget: "max", limits: { maxCost: 0.5 } });
+    // Blocked models (row 7): Enter on "+ Add pattern" types a glob, Enter saves it; Enter on it removes it again.
+    h.overlayKeys.push([...Array(7).fill(down), "\r", "\r", ..."*-pro*", "\r", "\x1b", "\x1b"]);
+    await command(h, "config");
+    assert.deepEqual(saved().deny, ["*-pro*"]);
+    h.overlayKeys.push([...Array(7).fill(down), "\r", "\r", "\x1b", "\x1b"]);
+    await command(h, "config");
+    assert.deepEqual(saved().deny, []);
+  } finally { await h.close(); }
+});
+
+test("the panel's model entry opens the model menu, and auto clears the saved model", async () => {
+  const h = commandHarness(await modelServer("success", { extraModel: true }));
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({ model: "mini-fixture/fixture" }));
+  try {
+    // Enter opens the first row (Model), "auto" filters to the auto entry, Enter picks it, Esc closes the panel.
+    h.overlayKeys.push(["\r", ..."auto", "\r", "\x1b"]);
+    await command(h, "config");
+    assert.deepEqual(extension.readDefaults(settingsPath), {});
+  } finally { await h.close(); }
+});
+
+test("retired top-level subcommands point to their config form and change nothing", async () => {
+  const h = commandHarness(await modelServer("success", { extraModel: true }));
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({ routing: true }));
+  try {
+    for (const [args, pointer] of [["routing", "config"], ["routing on", "config routing on"], ["routing budget max", "config budget max"],
+      ["model auto", "config model auto"], ["deny add *x*", "config deny add *x*"], ["presets", "config presets"]]) {
+      await command(h, args);
+      assert.equal(h.notifications.at(-1).level, "warning", args);
+      assert.equal(h.notifications.at(-1).message, `/mini-agents ${args} moved: use /mini-agents ${pointer}`, args);
+    }
+    assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), { routing: true });
   } finally { await h.close(); }
 });
 
@@ -1751,7 +1779,7 @@ test("--preset selects a preset in the command, and presets lists built-in and u
     await waitFor(() => h.reports.length === 1);
     await command(h, "--preset nope x: inspect");
     assert.match(h.notifications.at(-1).message, /Unknown preset nope/);
-    await command(h, "presets");
+    await command(h, "config presets");
     const listing = h.notifications.at(-1).message.split("\n");
     assert.ok(listing.includes("review · built-in · read-only · strong tier"));
     assert.ok(listing.includes("tests · built-in · writer · default tier · tools read,edit,write,bash"));

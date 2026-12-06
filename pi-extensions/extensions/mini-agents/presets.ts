@@ -156,7 +156,7 @@ export interface ResolvedStart {
  */
 export function resolveStart(input: StartInput, presets: PresetMap, webInstalled: boolean, globalLimits: Limits = {}): ResolvedStart {
   if (input.preset !== undefined && !Object.hasOwn(presets, input.preset)) {
-    throw new Error(`Unknown preset ${input.preset}. Use /mini-agents presets to list them.`);
+    throw new Error(`Unknown preset ${input.preset}. Use /mini-agents config presets to list them.`);
   }
   const preset: Preset = input.preset === undefined ? {} : presets[input.preset]!;
   const readOnly = input.readOnly ?? preset.readOnly ?? true;
@@ -172,7 +172,7 @@ export function resolveStart(input: StartInput, presets: PresetMap, webInstalled
   };
 }
 
-/** One line per preset for `/mini-agents presets`: name, source, mode, then what it adds. */
+/** One line per preset for `/mini-agents config presets`: name, source, mode, then what it adds. */
 export function presetLines(set: PresetSet, webInstalled: boolean): string[] {
   return Object.entries(set.presets).map(([name, preset]) => {
     const source = set.user.has(name) ? (Object.hasOwn(BUILTIN_PRESETS, name) ? "user, overrides built-in" : "user") : "built-in";
