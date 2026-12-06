@@ -10,14 +10,16 @@ Verified on 2026-10-11 against `README.md`, installer entry points, and the Code
 
 ## System Overview
 
-`init_macos.sh` delegates Pi resource installation to category scripts. `pi-extensions/setup.sh` copies selected files/directories into the agent directory and records hashes to avoid overwriting local edits. Pi later loads an extension's `index.ts`. The Codex extension overrides the native `openai-codex` provider while keeping its OAuth flow and model catalog.
+`./setup` is the only installer. It resolves names against the catalog in `lib/catalog.tsv`, plans each selected item (already set up, install, update, keep local edits), confirms when interactive, and runs it. `lib/pi-items.sh` copies pi extensions, skills, and prompt templates into their folders and records a hash per item in each folder's `.fresh-start-state` so local edits are never overwritten. Pi later loads an extension's `index.ts`. The Codex extension overrides the native `openai-codex` provider while keeping its OAuth flow and model catalog.
 
 ## Architecture Diagram
 
 ```mermaid
 flowchart TD
-    Init[init_macos.sh] --> Installer[pi-extensions/setup.sh]
-    Installer --> Installed[Installed extension directory]
+    Setup[./setup] --> Catalog[lib/catalog.tsv]
+    Setup --> System[lib/system-items.sh: brew, config, special items]
+    Setup --> Pi[lib/pi-items.sh: copy tracking and pi package]
+    Pi --> Installed[Installed extension directory]
     Installed --> Index[codex-accounts/index.ts]
     Index --> UI[ui.ts: dialogs, commands, formatting]
     Index --> Rotation[rotation.ts: bounded request failover]
@@ -34,15 +36,18 @@ flowchart TD
 
 ## Runtime Entry Points
 
-- `init_macos.sh`: setup categories and dry-run handling.
-- `pi-extensions/setup.sh`: extension installer, source descriptions in `pi-extensions/manifest.tsv`.
-- `pi-skills/setup.sh`: skill installer.
+- `setup`: the entry point. Argument parsing, the picker, planning, confirmation, execution, and the summary. Exit status 0, 1 (an item failed), or 2 (usage).
+- `lib/catalog.tsv`: every installable item, one row each (name, category, kind, probe, source, requires, description). Pi extension and prompt descriptions live here; skill descriptions come from `SKILL.md`.
+- `lib/catalog.sh`: loads the catalog, resolves item and category names with requirements, suggests close names for typos.
+- `lib/system-items.sh`: formula, cask, config, and special-function items (Homebrew, Zsh, Oh My Zsh, Powerlevel10k, fzf, Ghostty keybindings) and the shared dry-run helpers.
+- `lib/pi-items.sh`: copy tracking for pi extensions, skills, and prompts (one implementation), retired-extension and legacy-file migrations, and the pinned pi package.
+- `lib/installer-ui.sh`: output rows, confirmations, and the zero-dependency grouped picker.
 - `pi-extensions/extensions/codex-accounts/index.ts`: asynchronous Pi extension factory, `/codex` and `/codex-usage`, session lifecycle events.
 - `pi-extensions/extensions/codex-accounts/tests/`: Node test runner fixtures. Network responses and OAuth approval are fake; credentials use temporary directories.
 
 ## Architectural Layers
 
-- Installer scripts depend on `lib/installer-ui.sh` for selection and confirmation.
+- `setup` depends on the four `lib/` modules. The modules depend on `lib/installer-ui.sh` for output and selection, and only `lib/pi-items.sh` writes pi folders and state files.
 - `index.ts` registers the provider and coordinates commands, quota polling, lifecycle cleanup and recovery of account-specific model selections. Recovery refreshes the native auth availability snapshot and moves the selection to `openai-codex` without changing the model ID.
 - `accounts.ts` depends on Pi's public credential runtime and native provider. It owns account archiving, removal, defaults and one-time repair.
 - `rotation.ts` depends on `accounts.ts` and quota parsing. It wraps native event streams without changing the selected model or transcript.

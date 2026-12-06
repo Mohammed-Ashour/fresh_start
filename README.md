@@ -1,25 +1,48 @@
 # Fresh macOS Setup
 
-Modular macOS development environment setup with interactive multi-select pickers, guided prompts, per-category installs, and a real dry-run mode.
+One entry point, `./setup`, installs this macOS development environment and the pi extensions, prompt templates, and skills in this repository. Items come from one catalog, `lib/catalog.tsv`.
 
 ## Usage
 
 ```bash
-./init_macos.sh                    # Choose categories in an interactive picker
-./init_macos.sh --all              # Install all categories
-./init_macos.sh --category core    # Install one category
-./init_macos.sh --category zed     # Install Zed only
-./init_macos.sh --force --all      # Overwrite installed Pi skills and extensions
-./init_macos.sh --dry-run          # Preview changes without modifying your system
-./init_macos.sh --help             # Show all options
+./setup                                  # Pick items in a grouped, interactive checklist
+./setup install zed                      # One item, or a whole category
+./setup install mini-agents latest-model zed
+./setup install pi-extensions            # Every pi extension, both prompt templates, and pi-web-access
+./setup install skipper-review           # A skill and the skills it requires
+./setup install all                      # Everything (same as ./setup --all)
+./setup list [category]                  # Every item with its status
+./setup update                           # Update installed pi items whose repository copy changed
+./setup install zed --dry-run            # Preview; change nothing
+./setup --help                           # All commands and options
 ```
+
+| Option | Meaning |
+|--------|---------|
+| `--dry-run` | Print what would change and change nothing |
+| `--force` | Replace pi items that have local edits (otherwise they are kept) |
+| `--yes` | Skip the confirmation prompts |
+| `--all` | Same as `install all` |
+
+Exit status: `0` success, `1` an item failed, `2` usage error (unknown name or option, or no terminal for the picker).
+
+### Picker and status
+
+Run `./setup` in a terminal. Categories fold open with `e<n>`. A number toggles its row, and a category number toggles all of its items. `a` selects all, `n` clears, and Enter shows the plan and asks to continue.
+
+Each item shows one status:
+
+- machine items (Homebrew formulas and casks, Zed settings, Ghostty keybindings, shell setup): `installed` or `not installed`
+- pi items: `not installed`, `up to date`, `update available` (the repository copy changed and your installed copy is unedited), or `local changes` (you edited the installed copy, so it is kept until you pass `--force`)
+
+Installs are idempotent. Running a command again reports `already set up` or `up to date`.
 
 ### Notes
 
-- `--dry-run` is non-destructive and prints the commands that would run.
-- Without a TTY, pass `--all`, `--category <name>`, or explicit Pi item names.
-- Homebrew setup supports both Apple Silicon (`/opt/homebrew`) and Intel (`/usr/local`) installs.
-- You can combine `--dry-run` with `--all` or `--category <name>`.
+- Homebrew items need Homebrew. The `homebrew` item installs it (Apple Silicon at `/opt/homebrew`, Intel at `/usr/local`), and `brew update` runs once before the first brew install in a run.
+- Selecting an item also selects what it requires. `mini-agents` requires `pi-web-access`, and the skills list their dependencies. The plan shows them.
+- Pi items go to `PI_CODING_AGENT_DIR` (default `~/.pi/agent`) and `PI_SKILLS_DIR` (default `~/.agents/skills`). `HOME` is respected for the machine items.
+- `mini-agents` PR reviews need an authenticated GitHub CLI; the installer warns when `gh` is missing or signed out.
 
 ## Categories
 
@@ -36,28 +59,23 @@ Modular macOS development environment setup with interactive multi-select picker
 
 ## Pi Skills
 
-Each skill is a directory containing a `SKILL.md` (plus optional `references/`, `agents/`, `scripts/` assets) copied into `~/.agents/skills/`:
+Each skill is a folder with a `SKILL.md` (plus optional `references/`, `agents/`, and `scripts/`) that is copied into `~/.agents/skills/`. Its description comes from the `SKILL.md` front matter.
 
 ```bash
-./pi-skills/setup.sh                       # choose skills interactively
-./pi-skills/setup.sh --all                 # install all skills
-./pi-skills/setup.sh skipper-review        # install it and its required skills
-./pi-skills/setup.sh --list                # show availability and install status
-./pi-skills/setup.sh --all --dry-run       # preview all, change nothing
-./pi-skills/setup.sh --all --force         # overwrite every installed skill copy
+./setup install grill-me             # one skill
+./setup install skipper-review       # the skill and the skills it requires
+./setup install pi-skills            # every skill
+./setup list pi-skills               # status of each skill
+./setup update                       # apply repository updates to unedited copies
 ```
 
-Each skill gets one status line: installed, updated, up to date, or kept because the installed copy has local changes. Selected skills automatically include their dependencies. The installer records the installed version so reruns can apply repository updates without overwriting later local edits. Or install through the main script:
-
-```bash
-./init_macos.sh --category pi-skills
-```
+The skill copies follow the same status rules as extensions (see Picker and status above). Installed copies record their version, so a repository update applies only to a copy you have not edited.
 
 ### Zsh theme
 
-The `core` category installs Powerlevel10k and a portable, minimal prompt configuration at `~/.p10k.zsh`. It keeps the directory, Git state, active Python/Node/Kubernetes context, command duration, and time visible using foreground colors without background blocks.
+The `powerlevel10k` item (in `core`) installs Powerlevel10k and a portable, minimal prompt configuration at `~/.p10k.zsh`. It keeps the directory, Git state, active Python/Node/Kubernetes context, command duration, and time visible using foreground colors without background blocks.
 
-Existing `~/.p10k.zsh` files are preserved. The installer updates the `ZSH_THEME` line in `~/.zshrc` only after confirmation and adds the config source line if it is missing.
+Existing `~/.p10k.zsh` files are preserved. Installing the item sets the `ZSH_THEME` line in `~/.zshrc` and adds the config source line if it is missing.
 
 ### Included skills
 
@@ -94,30 +112,23 @@ Existing `~/.p10k.zsh` files are preserved. The installer updates the `ZSH_THEME
 
 ## Pi Extensions
 
-Extensions are copied into `~/.pi/agent/extensions/`, then the `npm:pi-web-access` package is installed through `pi`:
+Extensions are copied into `~/.pi/agent/extensions/`. The `/commit` and `/pr` prompt templates from `pi-extensions/prompts/` are copied into `~/.pi/agent/prompts/`. The `pi-web-access` package is installed through `pi` at the version pinned in the catalog. Pinned versions are deliberate; bump them on purpose.
 
 ```bash
-./pi-extensions/setup.sh                   # choose extensions interactively
-./pi-extensions/setup.sh --all             # install all extensions + pi-web-access
-./pi-extensions/setup.sh mini-agents       # install it + required pi-web-access
-./pi-extensions/setup.sh codex-accounts    # install ChatGPT account management
-./pi-extensions/setup.sh --list            # show availability and install status
-./pi-extensions/setup.sh --all --dry-run   # preview all, change nothing
-./pi-extensions/setup.sh --all --force     # overwrite every installed extension copy
+./setup install pi-extensions            # every extension, both prompts, and pi-web-access
+./setup install codex-accounts           # one extension
+./setup install mini-agents              # also installs pi-web-access
+./setup list pi-extensions               # status of each extension
+./setup update                           # apply repository updates to unedited copies
+./setup install pi-extensions --force    # also replace copies with local edits
 ```
 
-Same status lines and safe update tracking as the skills script. It also warns when `pi` or an authenticated `gh` (for mini-agents PR reviews) is missing. `--all` and the interactive picker also install the `/commit` and `/pr` prompt templates from `pi-extensions/prompts/`. Package versions are pinned on purpose; bump them deliberately.
+After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, the package step is skipped with a warning. Extension tests and session-export cleanup stay in the extension folder:
 
 ```bash
 ./pi-extensions/test.sh                    # run every extension's tests (+ type check when tsc is available)
 ./pi-extensions/prune-sessions.sh          # show sessions/exports older than 90 days
 ./pi-extensions/prune-sessions.sh --apply  # delete them (sessions can contain secrets)
-```
-
-Or install through the main script:
-
-```bash
-./init_macos.sh --category pi-extensions
 ```
 
 ### Included extensions and packages
@@ -202,10 +213,10 @@ Or install through the main script:
 
 | Job | Runner | Checks |
 |-----|--------|--------|
-| `shell` | Ubuntu | `bash -n` and shellcheck (`-x`) on every tracked `*.sh` |
-| `installer` | macOS | every category with `--dry-run` in temporary HOME and Pi folders; the commands that could change the machine (`brew`, `curl`, `sudo`, `chsh`, `git`, `pi`, ...) are shimmed to fail, so only `brew list --cask` may run; then the Pi extension and skill dry runs |
+| `shell` | Ubuntu | `bash -n` and shellcheck (`-x`) on `setup`, `lib/`, and every tracked `*.sh` |
+| `installer` | macOS | `scripts/check-installer-dry-run.sh`: help, list, and a dry run of every category and every catalog item in temporary HOME and Pi folders. brew, curl, sudo, chsh, git, pi, and similar commands are shimmed to fail, so only read-only probes run. Then `./setup install pi-extensions --dry-run` and `pi-skills` |
 | `extensions` | Ubuntu | Node 22, `pi` 1.7.0 and TypeScript 7.0.2 installed globally, then `pi-extensions/test.sh` with a temporary agent folder (one web test is skipped without pi-web-access) |
-| `repo` | Ubuntu | skill front matter matches folder names, README `pi-skills` and `pi-extensions` rows match the folders, `manifest.tsv` matches, Zed settings parse as JSONC, `zsh -n` on the Powerlevel10k config |
+| `repo` | Ubuntu | catalog validation (unique names, every extension, skill, and prompt listed, requirements exist), skill front matter matches folder names, README rows match the catalog, Zed settings parse as JSONC, `zsh -n` on the Powerlevel10k config |
 
 Run the same checks locally:
 

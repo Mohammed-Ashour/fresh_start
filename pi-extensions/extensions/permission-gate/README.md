@@ -58,7 +58,7 @@ Copy `permissions.example.json` to `~/.pi/agent/permissions.json`. Every key is 
 
 A **trusted** project can add `.pi/permissions.json`. It can only tighten: a stricter mode, more protected paths, more patterns, or turning the sandbox on. It cannot lower the mode or disable rules. Untrusted projects' files are ignored.
 
-The old `~/.pi/agent/extensions/permissions.json` is still read for `mode` if the new file is missing. `setup.sh` copies the mode across and moves the old files to `~/.pi/agent/backups/`.
+The old `~/.pi/agent/extensions/permissions.json` is still read for `mode` if the new file is missing. `./setup install permission-gate` copies the mode across and moves the old files to `~/.pi/agent/backups/`.
 
 ## Sandbox
 
