@@ -12,7 +12,8 @@ export type Budget = "frugal" | "balanced" | "max";
 export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export const THINKING_LEVELS: Thinking[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const BUDGETS: Budget[] = ["frugal", "balanced", "max"];
+export const BUDGETS: Budget[] = ["frugal", "balanced", "max"];
+export const TIERS: Tier[] = ["fast", "default", "strong"];
 
 export interface ModelInfo {
   provider: string;

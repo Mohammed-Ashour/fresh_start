@@ -18,6 +18,7 @@ Install this extension, then `/reload` or restart Pi. `/mini-agents` replaces `/
 /mini-agents message 1 also check validation failures
 /mini-agents reply 1 use the existing fixtures
 /mini-agents stop 1
+/mini-agents routing
 ```
 
 Give each agent a name and purpose, separated by a colon. Roles are instructions, not separate types. Start two agents yourself or ask the main model to gather sources and countercheck them independently.
@@ -58,7 +59,7 @@ Optional `limits` stop an agent that uses too much:
 | `maxOutputTokens` | Output tokens, the same count as `↓` |
 | `maxMinutes` | Minutes for one execution. Capped at the 30-minute run limit, so it never raises it. Under five minutes it also means no escalation retry, since a retry needs five minutes left |
 
-Limits can be set globally in the settings file (`"limits": {...}`), in a preset, or per call. A global limit is a ceiling: each field takes the smallest defined value among global, preset and call, so a preset or call can lower it but never raise it. Cost and output tokens are checked after each model response, so the response that crosses the limit is kept and the run stops after it. Tokens and cost add up across a run.
+Limits can be set globally (`/mini-agents routing limit`, or the routing panel), in a preset, or per call. A global limit is a ceiling: each field takes the smallest defined value among global, preset and call, so a preset or call can lower it but never raise it. Cost and output tokens are checked after each model response, so the response that crosses the limit is kept and the run stops after it. Tokens and cost add up across a run.
 
 When a limit is reached, the child is aborted like a cancel, keeps the answer it has, and the run ends:
 
@@ -96,6 +97,8 @@ The glyph shows state: a spinner while running, `✓` done, `✗` failed, `■` 
 - `/mini-agents model` saves one model default, or `auto (by purpose)` to clear it. `/mini-agents deny [add|remove|clear] <globs>` blocks models for routing. See Model selection below.
 - `/mini-agents presets` lists built-in and user presets, one line each.
 - `/mini-agents help` shows syntax. Subcommands and flags autocomplete.
+- `/mini-agents routing` opens the routing settings: routing on or off, budget, free models, thinking per tier, blocked models, and global limits. Each change is saved at once. The panel previews the model and thinking level each tier gets now, with the parent model. A settings file that cannot be parsed is never overwritten; the panel shows the error instead.
+- `/mini-agents routing <setting>` changes one value and prints the summary: `on|off`, `budget <frugal|balanced|max>`, `free <on|off>`, `thinking <fast|default|strong> <level>`, `limit <maxCost|maxOutputTokens|maxMinutes> <value|off>`. Tab completes the words. Outside the terminal UI, bare `routing` prints the settings and the preview.
 
 The widget and dashboard never take keyboard input unless the dashboard or a panel is open. They update about once a second while agents run. Outside the terminal UI (print or RPC mode) they are not shown.
 
@@ -134,7 +137,7 @@ Each agent's model comes from the first of these that applies:
 
 Routing picks a model and thinking level from the purpose text. Lookups and listings get a cheap, low-thinking model. Reviews, debugging and refactors get a strong, high-thinking one. It only uses the newest version of each model family, and it stays on the parent's provider when that provider has a fitting model. Routing never fails a start: any error or no pick uses the parent model. A settings file that can't be read is ignored with a warning. A model needs room for the conversation plus a quarter of its window (at least 16K) for what the child adds. Start results and `status` include `model`, `tier` and `thinking`.
 
-Settings live in `~/.pi/agent/mini-agents-models.json` next to the saved `model`. Missing or invalid values fall back to defaults, and a file that is not valid JSON is never overwritten.
+Settings live in `~/.pi/agent/mini-agents-models.json` next to the saved `model`. Change them with `/mini-agents routing`; the table is the reference. Missing or invalid values fall back to defaults, and a file that is not valid JSON is never overwritten. Thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
 
 | Key | Default | Meaning |
 |---|---|---|

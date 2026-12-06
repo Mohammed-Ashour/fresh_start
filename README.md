@@ -185,14 +185,14 @@ Or install through the main script:
 
 **Mini Agents**
 - `/mini-agents <name>: <purpose>` starts a named background agent; the main model can create and manage the same agents with `mini_agents`
-- every agent appears in a live widget above the editor with state, model, thinking, time, tokens, and cost; `/mini-agents` or `Alt+M` opens a dashboard with the same controls as `list`, `peek`, `message`, `reply`, and `stop`
+- live agents appear in a widget above the editor with state, model, thinking, time, tokens, and cost, and it clears once they finish; `/mini-agents` or `Alt+M` opens a dashboard with the same controls as `list`, `peek`, `message`, `reply`, and `stop`
 - completed agents retain their conversation for follow-up messages
 - the model tool starts up to six agents in one call and `wait`s for them; each result is a short answer with a confidence (the full report stays on disk); a routed read-only agent that fails or reports low confidence is retried once on a stronger model
 - read-only by default; `--write` adds the parent's callable tools with live permission checks in the shared checkout
 - `--web` adds pi-web-access; `--pr` pins a committed PR snapshot through authenticated `gh`
 - `--context` includes the parent conversation; `model` saves one model default, or `auto (by purpose)`
 - presets (`--preset review|research|explore|tests`, or your own in `mini-agents-models.json`) fill in defaults for an agent; per-agent `limits` on cost, output tokens or minutes stop a run gracefully and keep its answer
-- without a saved or explicit model, each agent gets a model and thinking level from its purpose (`/mini-agents deny` blocks models; Sonnet 5.5 is always blocked)
+- without a saved or explicit model, each agent gets a model and thinking level from its purpose (`/mini-agents routing` sets routing, budget, thinking and limits in a panel; `/mini-agents deny` blocks models; Sonnet 5.5 is always blocked)
 - your enabled skills drive the work; results and questions appear in the chat
 - replaces `/reviewers`, `/researchers` and `/implementer`; see `pi-extensions/extensions/mini-agents/README.md`
 

@@ -15,13 +15,14 @@ import {
 
 type Settings = ReturnType<ExtensionAPI["getSettings"]>;
 import {
-  fuzzyFilter, Input, Key, matchesKey, SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi,
-  type AutocompleteItem, type Component, type Focusable, type OverlayOptions, type SelectItem, type TUI,
+  fuzzyFilter, Input, Key, matchesKey, SelectList, SettingsList, truncateToWidth, visibleWidth, wrapTextWithAnsi,
+  type AutocompleteItem, type Component, type Focusable, type OverlayOptions, type SelectItem, type SettingItem, type SettingsListTheme, type TUI,
 } from "@earendil-works/pi-tui";
 
 import { readGithubData, readGithubPr, readPrFile, type PrSnapshot } from "./github.ts";
-import { alwaysDenied, keyOf, matchesAny, nextTier, parseSettings, pickModel, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
-import { limitHit, limitWarnings, parseLimits, parsePresets, presetLines, resolveStart, type Limits, type PresetSet } from "./presets.ts";
+import { alwaysDenied, BUDGETS, keyOf, matchesAny, nextTier, parseSettings, pickModel, THINKING_LEVELS, TIERS, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
+import { limitHit, limitWarnings, LIMIT_KEYS, parseLimits, parsePresets, presetLines, resolveStart, type Limits, type PresetSet } from "./presets.ts";
+import { ROUTING_USAGE, routingOptions, routingPatch, routingPreview, routingState, routingSummary, type LimitKey, type RoutingState } from "./routing.ts";
 
 type State = "starting" | "running" | "done" | "failed" | "cancelled";
 export type Confidence = "high" | "medium" | "low";
@@ -850,6 +851,18 @@ export async function waitForAnswer(
 }
 
 /** Both creators use the same records, execution path and UI. */
+/** Panel labels for the global limits, which the settings file keeps under `limits`. */
+const LIMIT_LABEL: Record<LimitKey, string> = {
+  maxCost: "Limit: cost (USD)", maxOutputTokens: "Limit: output tokens", maxMinutes: "Limit: minutes",
+};
+/** The routing words for one panel change, so the panel and the command share one validation path. */
+function panelWords(id: string, value: string): string[] {
+  if (id === "routing") return [value];
+  if (id === "budget" || id === "free") return [id, value];
+  if (id.startsWith("thinking.")) return ["thinking", id.slice("thinking.".length), value];
+  return ["limit", id, value];
+}
+
 export default function miniAgents(pi: ExtensionAPI): void {
   const runs = new Map<number, Run>();
   const pendingStarts = new Map<string, (ctx: ExtensionToolContext) => void>();
@@ -1510,6 +1523,8 @@ export default function miniAgents(pi: ExtensionAPI): void {
     "/mini-agents                 dashboard of all agents (also Alt+M): ↑↓ select · Enter log · m message · r reply · s stop · x stop active",
     "/mini-agents [--preset <name>] [--write] [--web] [--pr] [--context] <name>: <purpose>",
     "/mini-agents list | presets | model | deny [add|remove|clear] <globs> | help",
+    "/mini-agents routing                 settings panel: routing, budget, thinking, blocks, limits (each change saved at once)",
+    "/mini-agents routing on|off | budget <frugal|balanced|max> | free on|off | thinking <tier> <level> | limit <name> <value|off>",
     "/mini-agents peek [id] | peek log [id] | peek close",
     "/mini-agents message <id> <text> | reply <id> <answer>",
     "/mini-agents stop [id|all]",
@@ -1550,6 +1565,126 @@ export default function miniAgents(pi: ExtensionAPI): void {
     ].join("\n");
   }
 
+  /** Routing settings as saved. Throws, naming the file, when it cannot be parsed, so nothing is saved over it. */
+  function loadRouting(): RoutingState {
+    try {
+      readDefaults(configPath);
+      return routingState(existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined);
+    } catch (error) {
+      throw new Error(`${configPath} cannot be read (${error instanceof Error ? error.message : String(error)}). Fix or remove it; routing settings were not saved.`);
+    }
+  }
+  /** Applies one routing change and returns the resulting summary. Bad words or an unreadable file save nothing. */
+  function changeRouting(words: string[]): string {
+    updateSettingsFile(configPath, routingPatch(words, loadRouting()));
+    return routingSummary(loadRouting());
+  }
+  /**
+   * Settings panel: pi's settings list over the routing settings and global limits. Each change is saved at
+   * once, and the tier preview is recomputed from the saved settings.
+   */
+  async function openRoutingPanel(ctx: ExtensionCommandContext): Promise<void> {
+    const initial = loadRouting();
+    const models = ctx.modelRegistry.getAvailable() as ModelInfo[];
+    const parent = ctx.model as ModelInfo | undefined;
+    await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+      let state = initial;
+      let preview: string[] = [];
+      let notice = "";
+      const values = (): Record<string, string> => ({
+        routing: state.settings.routing ? "on" : "off",
+        budget: state.settings.budget,
+        free: state.settings.includeFree ? "on" : "off",
+        ...Object.fromEntries(TIERS.map((tier) => [`thinking.${tier}`, state.settings.thinking[tier]])),
+        blocked: state.settings.deny.length ? `${state.settings.deny.length} blocked` : "none",
+        ...Object.fromEntries(LIMIT_KEYS.map((key) => [key, state.limits[key] === undefined ? "off" : String(state.limits[key])])),
+      });
+      const limitEditor = (current: string, close: (value?: string) => void): Component => {
+        const input = new Input({ placeholder: "number, or empty to clear" });
+        input.setValue(current === "off" ? "" : current);
+        input.focused = true;
+        input.onSubmit = (text) => close(text.trim() || "off");
+        input.onEscape = () => close();
+        return {
+          render: (width: number) => [theme.fg("accent", "Enter saves · empty clears · Esc cancels"), ...input.render(width)]
+            .map((line) => truncateToWidth(line, width)),
+          handleInput: (data: string) => input.handleInput(data),
+          invalidate: () => input.invalidate(),
+        };
+      };
+      const blockedList = (patterns: string[], close: () => void): Component => ({
+        render: (width: number) => [
+          theme.fg("accent", "Blocked models: routing never picks these"),
+          ...(patterns.length ? patterns : ["none"]).map((pattern) => `  ${pattern}`),
+          theme.fg("muted", "Add with /mini-agents deny add <glob>, remove with /mini-agents deny remove <glob>. Any key closes."),
+        ].map((line) => truncateToWidth(line, width)),
+        handleInput: () => close(),
+        invalidate: () => {},
+      });
+      const items: SettingItem[] = [
+        { id: "routing", label: "Routing", values: ["on", "off"], currentValue: "", description: "Pick each agent's model and thinking level from its purpose. Off uses the parent model." },
+        { id: "budget", label: "Budget", values: [...BUDGETS], currentValue: "", description: "How far up the model range each tier goes: frugal, balanced or max." },
+        { id: "free", label: "Include free models", values: ["off", "on"], currentValue: "", description: "Allow zero-priced models from providers that also sell priced ones." },
+        ...TIERS.map((tier): SettingItem => ({
+          id: `thinking.${tier}`, label: `Thinking: ${tier}`, values: [...THINKING_LEVELS], currentValue: "",
+          description: `Thinking level for ${tier} agents.`,
+        })),
+        { id: "blocked", label: "Blocked models", currentValue: "", description: "Enter lists the blocked models.", submenu: (_value, close) => blockedList(state.settings.deny, close) },
+        ...LIMIT_KEYS.map((key): SettingItem => ({
+          id: key, label: LIMIT_LABEL[key], currentValue: "", description: "Ceiling for every agent. Enter sets it; empty clears it.",
+          submenu: (value, close) => limitEditor(value, close),
+        })),
+      ];
+      // The list takes the theme this panel was given, the same way the model menu does.
+      const listTheme: SettingsListTheme = {
+        label: (text, selected) => selected ? theme.fg("accent", text) : text,
+        value: (text, selected) => theme.fg(selected ? "accent" : "muted", text),
+        description: (text) => theme.fg("dim", text),
+        cursor: theme.fg("accent", "→ "),
+        hint: (text) => theme.fg("dim", text),
+      };
+      const reload = (): void => {
+        try { state = loadRouting(); } catch (error) { notice = error instanceof Error ? error.message : String(error); }
+        preview = routingPreview(models, parent, state.settings);
+        for (const [id, value] of Object.entries(values())) list.updateValue(id, value);
+      };
+      const list = new SettingsList(items, items.length, listTheme, (id, value) => {
+        try {
+          changeRouting(panelWords(id, value));
+          notice = "";
+        } catch (error) {
+          notice = error instanceof Error ? error.message : String(error);
+        }
+        reload();
+      }, () => done());
+      reload();
+      return {
+        capturesViewportInput: list.capturesViewportInput,
+        render: (width: number): string[] => [
+          theme.fg("accent", "Mini-agent routing"),
+          ...list.render(width),
+          "",
+          ...preview.map((line) => theme.fg("muted", line)),
+          ...(notice ? [theme.fg("error", notice)] : []),
+        ].map((line) => truncateToWidth(line, width)),
+        handleInput: (data: string): void => { list.handleInput(data); tui.requestRender(); },
+        invalidate: (): void => list.invalidate(),
+        dispose: (): void => {},
+      };
+    }, overlayOptions);
+  }
+  /** `/mini-agents routing`: words change one setting. No words open the panel in the TUI, or print the settings and preview otherwise. */
+  async function routingCommand(ctx: ExtensionCommandContext, words: string[]): Promise<void> {
+    if (words.length) { ctx.ui.notify(changeRouting(words), "info"); return; }
+    if (ctx.mode !== "tui") {
+      const state = loadRouting();
+      const models = ctx.modelRegistry.getAvailable() as ModelInfo[];
+      ctx.ui.notify([routingSummary(state), ...routingPreview(models, ctx.model as ModelInfo | undefined, state.settings), ROUTING_USAGE].join("\n"), "info");
+      return;
+    }
+    await openRoutingPanel(ctx);
+  }
+
   // Alt+M is not bound by Pi's defaults (see docs/keybindings.md). Rebind with the keybindings file if needed.
   pi.registerShortcut("alt+m", {
     description: "Open the mini-agents dashboard",
@@ -1561,14 +1696,28 @@ export default function miniAgents(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("mini-agents", {
-    description: "Named background agents: dashboard (no args), start, list, peek, message, reply, stop, model, deny, help",
+    description: "Named background agents: dashboard (no args), start, list, peek, message, reply, stop, model, deny, routing, help",
     getArgumentCompletions(prefix) {
+      // `routing ...` completes its own words: the typed prefix is replaced by the full choice.
+      const words = prefix.split(/\s+/);
+      if (words[0] === "routing" && words.length > 1) {
+        const typed = words.at(-1) ?? "";
+        const items = routingOptions(words.slice(1, -1)).filter((value) => value.startsWith(typed))
+          .map((value) => ({ value: [...words.slice(0, -1), value].join(" "), label: value }));
+        return items.length ? items : null;
+      }
       if (/\s/.test(prefix)) return null;
-      const items = ["list", "presets", "peek", "message", "reply", "stop", "model", "deny", "help", "--preset", "--context", "--write", "--web", "--pr"]
+      const items = ["list", "presets", "peek", "message", "reply", "stop", "model", "deny", "routing", "help", "--preset", "--context", "--write", "--web", "--pr"]
         .filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value }));
       return items.length ? items : null;
     },
     async handler(args, ctx) {
+      // Routing works in every mode: bare opens the panel in the TUI and prints otherwise.
+      const parts = args.trim().split(/\s+/).filter(Boolean);
+      if (parts[0] === "routing") {
+        try { await routingCommand(ctx, parts.slice(1)); } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
+        return;
+      }
       if (ctx.mode !== "tui") { ctx.ui.notify("/mini-agents requires Pi's terminal UI. Use the mini_agents tool in other modes.", "error"); return; }
       bindUI(ctx);
       skills = ctx.getSystemPromptOptions().skills || [];

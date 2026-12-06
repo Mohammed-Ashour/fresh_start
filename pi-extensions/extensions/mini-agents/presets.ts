@@ -5,7 +5,7 @@
 import type { Tier } from "./models.ts";
 
 export interface Limits { maxCost?: number; maxOutputTokens?: number; maxMinutes?: number }
-const LIMIT_KEYS = ["maxCost", "maxOutputTokens", "maxMinutes"] as const;
+export const LIMIT_KEYS = ["maxCost", "maxOutputTokens", "maxMinutes"] as const;
 
 /** Keeps positive numbers only. Invalid fields are dropped; `limitWarnings` says which ones. */
 export function parseLimits(raw: unknown): Limits {
