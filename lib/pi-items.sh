@@ -1,0 +1,346 @@
+#!/bin/bash
+#
+# lib/pi-items.sh - copy pi extensions, pi skills, and pi prompt templates from this repo, and install
+# the pinned pi package. One implementation serves all three copy kinds.
+#
+# State: each target folder keeps .fresh-start-state with "name<TAB>hash" lines, where the hash covers
+# the file or folder as installed. A target that still matches its recorded hash is an unedited copy
+# and can be updated; one that differs from it has local edits and is kept unless --force is given.
+# A target that matches the repository but has no state line (an install from an earlier script) is
+# adopted: its state line is written on the next run. The format and hash are unchanged from the
+# earlier per-folder installers, so existing installs keep their state.
+
+RETIRED_DONE=false
+# Extensions that were replaced. An installed copy is removed so it does not load next to its replacement.
+RETIRED_EXTENSIONS="auto-mode"
+
+pi_dir() {
+    echo "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+}
+
+skills_dir() {
+    echo "${PI_SKILLS_DIR:-$HOME/.agents/skills}"
+}
+
+pi_target_dir() {
+    case "$1" in
+        pi-extension) echo "$(pi_dir)/extensions" ;;
+        pi-prompt) echo "$(pi_dir)/prompts" ;;
+        pi-skill) skills_dir ;;
+    esac
+}
+
+pi_state_file() {
+    echo "$(pi_target_dir "$1")/.fresh-start-state"
+}
+
+pi_source_path() {
+    echo "$ROOT/${C_SOURCE[$1]}"
+}
+
+hash_stream() {
+    if command -v shasum >/dev/null 2>&1; then shasum -a 256 | awk '{print $1}'
+    else sha256sum | awk '{print $1}'
+    fi
+}
+
+# hash_files FILE...: one sha256 digest per line, in argument order. One process for all the files.
+hash_files() {
+    if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$@" | awk '{print $1}'
+    else sha256sum "$@" | awk '{print $1}'
+    fi
+}
+
+# Hash file contents, relative paths, symlink targets, and executable bits. A folder's regular files are
+# hashed in one hash_files run; the result is the same as hashing each file on its own.
+hash_item() {
+    local path="$1"
+    if [[ -L "$path" ]]; then
+        printf 'link:%s\n' "$(readlink "$path")" | hash_stream
+    elif [[ -f "$path" ]]; then
+        hash_stream < "$path"
+    else
+        (
+            cd "$path" || exit 1
+            local entries entry digest executable k=0
+            local -a files=() digests=()
+            entries="$(find . \( -type f -o -type l \) -print | LC_ALL=C sort)"
+            while IFS= read -r entry; do
+                if [[ -n "$entry" && ! -L "$entry" ]]; then files+=("$entry"); fi
+            done <<< "$entries"
+            if [[ ${#files[@]} -gt 0 ]]; then
+                while IFS= read -r digest; do digests+=("$digest"); done < <(hash_files "${files[@]}")
+            fi
+            while IFS= read -r entry; do
+                [[ -n "$entry" ]] || continue
+                if [[ -L "$entry" ]]; then
+                    printf '%s\tlink:%s\n' "$entry" "$(readlink "$entry")"
+                else
+                    if [[ -x "$entry" ]]; then executable=x; else executable=-; fi
+                    printf '%s\t%s\t%s\n' "$entry" "$executable" "${digests[k]}"
+                    k=$((k + 1))
+                fi
+            done <<< "$entries"
+        ) | hash_stream
+    fi
+}
+
+# state_get FILE NAME and state_remove FILE NAME read and edit the state file.
+state_get() {
+    [[ -f "$1" ]] || return 0
+    awk -F '\t' -v key="$2" '$1 == key { print $2; exit }' "$1"
+}
+
+state_remove() {
+    local file="$1" key="$2" temporary="$1.$$.tmp"
+    [[ -f "$file" ]] || return 0
+    awk -F '\t' -v key="$key" '$1 != key' "$file" > "$temporary" && mv "$temporary" "$file"
+}
+
+# pi_record INDEX: records the repository hash of an item as the installed state.
+pi_record() {
+    local i=$1 file name temporary
+    file="$(pi_state_file "${C_KIND[i]}")"
+    name="$(basename "${C_SOURCE[i]}")"
+    temporary="$file.$$.tmp"
+    mkdir -p "$(dirname "$file")"
+    {
+        [[ -f "$file" ]] && awk -F '\t' -v key="$name" '$1 != key' "$file"
+        printf '%s\t%s\n' "$name" "$(hash_item "$(pi_source_path "$i")")"
+    } > "$temporary" && mv "$temporary" "$file"
+}
+
+# pi_state INDEX: prints new | current | update | changed.
+pi_state() {
+    local i=$1 kind name target source_hash target_hash previous
+    kind="${C_KIND[i]}"
+    name="$(basename "${C_SOURCE[i]}")"
+    target="$(pi_target_dir "$kind")/$name"
+    if [[ ! -e "$target" && ! -L "$target" ]]; then
+        echo new
+        return 0
+    fi
+    source_hash="$(hash_item "$(pi_source_path "$i")")"
+    target_hash="$(hash_item "$target")"
+    if [[ "$source_hash" == "$target_hash" ]]; then
+        echo current
+        return 0
+    fi
+    previous="$(state_get "$(pi_state_file "$kind")" "$name")"
+    if [[ -n "$previous" && "$target_hash" == "$previous" ]]; then
+        echo update
+    else
+        echo changed
+    fi
+}
+
+# pi_package_state INDEX: prints installed | missing | unknown (pi is not on PATH). `pi list` prints each
+# configured package source on its own indented line, such as "  npm:pi-web-access@0.48.0".
+pi_package_state() {
+    local source="${C_SOURCE[$1]}"
+    command -v pi >/dev/null 2>&1 || { echo unknown; return 0; }
+    if pi list 2>/dev/null | sed 's/^[[:space:]]*//' | grep -Fxq "$source"; then
+        echo installed
+    else
+        echo missing
+    fi
+}
+
+# pi_planned INDEX: 0 when the item is in the plan to change something in this run.
+pi_planned() {
+    local i=$1 k
+    for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
+        if [[ "${PLAN_IDX[k]}" == "$i" ]]; then
+            case "${PLAN_ACTION[k]}" in
+                absent|ignore) return 1 ;;
+                *) return 0 ;;
+            esac
+        fi
+    done
+    return 1
+}
+
+# Replaced extensions. An old copy would keep loading next to its replacement.
+retire_extensions() {
+    local name path
+    [[ "$RETIRED_DONE" == true ]] && return 0
+    RETIRED_DONE=true
+    for name in $RETIRED_EXTENSIONS; do
+        path="$(pi_dir)/extensions/$name"
+        [[ -e "$path" || -L "$path" ]] || continue
+        if [[ "$DRY_RUN" == true ]]; then
+            ui_row "-" "$UI_YELLOW" "$name" "would remove" "retired; replaced by latest-model and mini-agents routing"
+        else
+            rm -rf "${path:?}"
+            PI_CHANGED=true
+            ui_row "-" "$UI_YELLOW" "$name" "removed" "retired; replaced by latest-model and mini-agents routing"
+        fi
+    done
+}
+
+# permission-gate used to be permission-gate.ts plus permissions.json in the extensions folder. The old
+# gate is moved out of the folder Pi loads so two gates never run at once, but only when its replacement
+# is installed or in this run's plan; otherwise the old gate keeps working. The user's mode moves to the
+# new config location. If that conversion fails, permissions.json stays where it is and a warning says so.
+migrate_permission_gate() {
+    local extensions legacy legacy_config mode_file backup index move_config=true
+    extensions="$(pi_dir)/extensions"
+    legacy="$extensions/permission-gate.ts"
+    legacy_config="$extensions/permissions.json"
+    mode_file="$(pi_dir)/permissions.json"
+    backup="$(pi_dir)/backups/permission-gate-$(date +%Y%m%d%H%M%S)"
+    [[ -e "$legacy" || -e "$legacy_config" ]] || return 0
+    index="$(catalog_index permission-gate)" || return 0
+    [[ -d "$extensions/permission-gate" ]] || pi_planned "$index" || return 0
+    if [[ "$DRY_RUN" == true ]]; then
+        ui_row "↻" "$UI_GREEN" "legacy gate" "would move to backups" "old permission-gate.ts / permissions.json"
+        return 0
+    fi
+    if [[ -f "$legacy_config" && ! -e "$mode_file" ]]; then
+        if command -v node >/dev/null 2>&1 && node -e '
+            const fs = require("fs");
+            const old = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const mode = old.mode === "fullAuto" ? "safeMode" : old.mode;
+            fs.writeFileSync(process.argv[2], JSON.stringify(mode ? { mode } : {}, null, 2) + "\n");
+        ' "$legacy_config" "$mode_file" 2>/dev/null && [[ -f "$mode_file" ]]; then
+            :
+        else
+            move_config=false
+            ui_warn "could not convert $legacy_config to $mode_file (node is missing or the file is not valid JSON); the file is left in place"
+        fi
+    fi
+    mkdir -p "$backup"
+    if [[ -e "$legacy" ]]; then
+        mv "$legacy" "$backup/"
+        state_remove "$extensions/.fresh-start-state" "permission-gate.ts"
+    fi
+    if [[ "$move_config" == true && -e "$legacy_config" ]]; then
+        mv "$legacy_config" "$backup/"
+        state_remove "$extensions/.fresh-start-state" "permissions.json"
+    fi
+    PI_CHANGED=true
+    ui_row "↻" "$UI_GREEN" "legacy gate" "moved to backups" "${backup/#$HOME/~}"
+}
+
+# An extension that became a folder (context-usage.ts -> context-usage/) must not load twice. The .ts is
+# moved only when its folder is installed or is part of this run.
+migrate_file_to_folder() {
+    local i=$1 name target_dir backup
+    name="$(basename "${C_SOURCE[i]}")"
+    target_dir="$(pi_target_dir "${C_KIND[i]}")"
+    [[ -d "$(pi_source_path "$i")" && -f "$target_dir/$name.ts" ]] || return 0
+    [[ -d "$target_dir/$name" ]] || pi_planned "$i" || return 0
+    if [[ "$DRY_RUN" == true ]]; then
+        ui_row "↻" "$UI_GREEN" "${C_NAME[i]}.ts" "would move to backups" "replaced by ${C_NAME[i]}/"
+        return 0
+    fi
+    backup="$(pi_dir)/backups"
+    mkdir -p "$backup"
+    mv "$target_dir/$name.ts" "$backup/$name.ts.$(date +%Y%m%d%H%M%S)"
+    state_remove "$target_dir/.fresh-start-state" "$name.ts"
+    PI_CHANGED=true
+    ui_row "↻" "$UI_GREEN" "${C_NAME[i]}.ts" "moved to backups" "replaced by ${C_NAME[i]}/"
+}
+
+# pi_migrations: the retired-extension and legacy-file migrations. setup runs this once per run, before the
+# first pi item, whenever the plan contains a pi item, whatever each item's action is.
+pi_migrations() {
+    local i
+    retire_extensions
+    migrate_permission_gate
+    for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+        [[ "${C_KIND[i]}" == pi-extension ]] && migrate_file_to_folder "$i"
+    done
+    return 0
+}
+
+# pi_run INDEX ACTION: ACTION is install | update | overwrite | current | keep.
+pi_run() {
+    local i=$1 action=$2 kind name target_name target_dir target_path source_path detail verb dry_verb glyph
+    kind="${C_KIND[i]}"
+    name="${C_NAME[i]}"
+    target_name="$(basename "${C_SOURCE[i]}")"
+    target_dir="$(pi_target_dir "$kind")"
+    target_path="$target_dir/$target_name"
+    source_path="$(pi_source_path "$i")"
+    detail="$(catalog_description "$i")"
+
+    if [[ "$action" == current ]]; then
+        # Recording the state adopts an identical copy that an earlier installer left without one.
+        [[ "$DRY_RUN" == true ]] || pi_record "$i"
+        ui_row "✓" "$UI_DIM" "$name" "up to date" "$detail"
+        RESULT_ALREADY+=("$name")
+        return 0
+    fi
+    if [[ "$action" == keep ]]; then
+        ui_row "!" "$UI_YELLOW" "$name" "local changes, kept" "use --force to replace"
+        RESULT_KEPT+=("$name")
+        return 0
+    fi
+    # Skills live in their own folder and create it. Extensions and prompts need the agent folder.
+    if [[ "$kind" != pi-skill && ! -d "$(pi_dir)" ]]; then
+        ui_row "✗" "$UI_RED" "$name" "no pi folder" "$(pi_dir) is missing; install pi first (https://pi.dev)"
+        RESULT_FAILED+=("$name")
+        return 1
+    fi
+
+    case "$action" in
+        install) glyph="+"; verb=installed; dry_verb="would install" ;;
+        update) glyph="↑"; verb=updated; dry_verb="would update" ;;
+        overwrite) glyph="↻"; verb=overwritten; dry_verb="would overwrite" ;;
+        *) return 1 ;;
+    esac
+    [[ "$DRY_RUN" == true ]] && verb="$dry_verb"
+    if [[ "$DRY_RUN" != true ]]; then
+        mkdir -p "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }
+        rm -rf "${target_path:?}"
+        if ! cp -R "$source_path" "$target_path"; then
+            ui_row "✗" "$UI_RED" "$name" "copy failed" "$target_path"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        pi_record "$i"
+        # shellcheck disable=SC2034  # read by setup for the next-step hint
+        PI_CHANGED=true
+    fi
+    ui_row "$glyph" "$UI_GREEN" "$name" "$verb" "$detail"
+    RESULT_CHANGED+=("$name")
+}
+
+# pi_package_run INDEX: installs the pinned npm package through pi. Packages that pi already lists at this
+# source are reported as already set up by setup before this runs.
+pi_package_run() {
+    local i=$1 name="${C_NAME[$1]}" source="${C_SOURCE[$1]}" detail log
+    detail="$(catalog_description "$i")"
+    if ! command -v pi >/dev/null 2>&1; then
+        ui_row "!" "$UI_YELLOW" "$name" "skipped" "pi is not on PATH; then run: pi install $source"
+        RESULT_SKIPPED+=("$name")
+        return 0
+    fi
+    if [[ "$DRY_RUN" == true ]]; then
+        ui_row "+" "$UI_GREEN" "$name" "would install" "$detail"
+        RESULT_CHANGED+=("$name")
+        return 0
+    fi
+    if log="$(pi install "$source" 2>&1)"; then
+        ui_row "✓" "$UI_GREEN" "$name" "installed" "$detail"
+        RESULT_CHANGED+=("$name")
+        # shellcheck disable=SC2034  # read by setup for the next-step hint
+        PI_CHANGED=true
+    else
+        ui_row "✗" "$UI_RED" "$name" "pi install failed" "retry: pi install $source"
+        printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
+        RESULT_FAILED+=("$name")
+        return 1
+    fi
+}
+
+# Warnings for mini-agents, which needs an authenticated GitHub CLI for PR reviews. A dry run only
+# checks that gh is installed: `gh auth status` can write state, so it is not called there.
+mini_agents_notes() {
+    if ! command -v gh >/dev/null 2>&1; then
+        ui_warn "mini-agents PR reviews need the GitHub CLI: brew install gh && gh auth login"
+    elif [[ "$DRY_RUN" != true ]] && ! gh auth status >/dev/null 2>&1; then
+        ui_warn "mini-agents PR reviews need GitHub access: gh auth login"
+    fi
+}

@@ -6,18 +6,20 @@ Install a macOS development environment and distribute Pi skills and extensions 
 
 ## Scope and Assumptions
 
-Verified on 2026-10-11 against `README.md`, installer entry points, and the Codex accounts extension. This document describes installer boundaries and the Codex subsystem; it does not audit every bundled extension. Codex integration targets Pi 1.1.0 and Node 22. No `src/` directory or `pyproject.toml` was found; entry points are Bash scripts and Pi extension factories.
+This document covers the installer boundaries, the Codex accounts subsystem, and mini-agents. It does not audit every bundled extension. Codex integration is tested with Pi 1.7.0 (the CI pin) on Node 22. The entry points are Bash scripts and Pi extension factories.
 
 ## System Overview
 
-`init_macos.sh` delegates Pi resource installation to category scripts. `pi-extensions/setup.sh` copies selected files/directories into the agent directory and records hashes to avoid overwriting local edits. Pi later loads an extension's `index.ts`. The Codex extension overrides the native `openai-codex` provider while keeping its OAuth flow and model catalog.
+`./setup` is the only installer. It resolves names against the catalog in `lib/catalog.tsv`, plans each selected item (already set up, install, update, keep local edits), confirms when interactive, and runs it. `lib/pi-items.sh` copies pi extensions, skills, and prompt templates into their folders and records a hash per item in each folder's `.fresh-start-state` so local edits are never overwritten. Pi later loads an extension's `index.ts`. The Codex extension overrides the native `openai-codex` provider while keeping its OAuth flow and model catalog.
 
 ## Architecture Diagram
 
 ```mermaid
 flowchart TD
-    Init[init_macos.sh] --> Installer[pi-extensions/setup.sh]
-    Installer --> Installed[Installed extension directory]
+    Setup[./setup] --> Catalog[lib/catalog.tsv]
+    Setup --> System[lib/system-items.sh: brew, config, special items]
+    Setup --> Pi[lib/pi-items.sh: copy tracking and pi package]
+    Pi --> Installed[Installed extension directory]
     Installed --> Index[codex-accounts/index.ts]
     Index --> UI[ui.ts: dialogs, commands, formatting]
     Index --> Rotation[rotation.ts: bounded request failover]
@@ -34,21 +36,45 @@ flowchart TD
 
 ## Runtime Entry Points
 
-- `init_macos.sh`: setup categories and dry-run handling.
-- `pi-extensions/setup.sh`: extension installer, source descriptions in `pi-extensions/manifest.tsv`.
-- `pi-skills/setup.sh`: skill installer.
+- `setup`: the entry point. Argument parsing, the picker, planning, confirmation, execution, and the summary. Exit status 0, 1 (an item failed), or 2 (usage).
+- `lib/catalog.tsv`: every installable item, one row each (name, category, kind, probe, source, requires, description). Pi extension and prompt descriptions live here; skill descriptions come from `SKILL.md`.
+- `lib/catalog.sh`: loads the catalog, resolves item and category names with requirements, suggests close names for typos.
+- `lib/system-items.sh`: formula, cask, config, and special-function items (Homebrew, Zsh, Oh My Zsh, Powerlevel10k, fzf, Ghostty keybindings) and the shared dry-run helpers.
+- `lib/pi-items.sh`: copy tracking for pi extensions, skills, and prompts (one implementation), the retired-extension and legacy-file migrations (run once per run when the plan has a pi item), and the pinned pi package.
+- `lib/installer-ui.sh`: output rows, confirmations, and the zero-dependency picker: a groups screen (one line per category) and a group screen (its items, paged only when it does not fit), sized with `stty size`. `scripts/check-picker.sh` drives it with scripted keys.
 - `pi-extensions/extensions/codex-accounts/index.ts`: asynchronous Pi extension factory, `/codex` and `/codex-usage`, session lifecycle events.
 - `pi-extensions/extensions/codex-accounts/tests/`: Node test runner fixtures. Network responses and OAuth approval are fake; credentials use temporary directories.
 
 ## Architectural Layers
 
-- Installer scripts depend on `lib/installer-ui.sh` for selection and confirmation.
+- `setup` depends on the four `lib/` modules. The modules depend on `lib/installer-ui.sh` for output and selection, and only `lib/pi-items.sh` writes pi folders and state files.
 - `index.ts` registers the provider and coordinates commands, quota polling, lifecycle cleanup and recovery of account-specific model selections. Recovery refreshes the native auth availability snapshot and moves the selection to `openai-codex` without changing the model ID.
 - `accounts.ts` depends on Pi's public credential runtime and native provider. It owns account archiving, removal, defaults and one-time repair.
 - `rotation.ts` depends on `accounts.ts` and quota parsing. It wraps native event streams without changing the selected model or transcript.
 - `store.ts` reads credentials, discovers account identities and writes metadata only. It imports Pi credential types but does not own OAuth.
 - `usage.ts` parses quotas, calculates availability and fetches the usage endpoint. It depends on store types.
 - `ui.ts` formats picker rows, footer text, reports and command completions. It depends on store types and quota calculations, not network or credential writes.
+
+### Background mini-agents
+
+`pi-extensions/extensions/mini-agents/index.ts` registers one `/mini-agents` command and one model-only `mini_agents` management tool. Both create the same session-local agent records with stable IDs, names, purposes, capability options, state, questions, and report paths. There are no reviewer, researcher, or implementer types. Roles are instructions and presets, with read-only defaults, optional parent tools, web access, pinned PR snapshots, model selection, and conversation context. Enabled skills are captured from the parent command or pre-run event; children discover repository instructions through Pi's resource loader.
+Presets and limits live in `pi-extensions/extensions/mini-agents/presets.ts`, a pure module: built-in and user presets resolve beneath explicit call fields, and global limits are ceilings (the smallest defined value per field wins). Cost, output-token and minute limits stop a run gracefully through its normal abort path; the run keeps its answer and ends done only when that answer finished normally.
+
+Each agent captures its launch cwd, branch and commit. Resource discovery, tool paths and GitHub resolution use the launch directory, including after queued startup. Writable children reject parent executors from another directory. Optional PR snapshots and fixed authenticated GitHub reads remain in `pi-extensions/extensions/mini-agents/github.ts`. Snapshot source reads are pinned; comments, reviews, thread status, checks and Actions evidence are live and paginated. Optional web access loads installed pi-web-access. These fixed read-only helpers execute locally in the child.
+
+Read-only children expose explicit file/evidence tools and a cancellable `ask_user`. Writable children additionally proxy the parent's callable tools through `ExtensionToolContext.executeTool`, retaining live validation, permission checks and result hooks. An optional tool-name allowlist limits these proxies. Hidden/model-only tools are excluded, including the management tool, so children cannot recursively delegate through it. Writable children inherit the parent's effective system instructions and settings. Missing executors fail closed. Tool restrictions are not an OS sandbox.
+
+The model tool starts batches after validating every entry, and `wait` resolves from the same settle path that ends each run, so no polling is needed. Each child ends with a `Confidence:` line. A routed read-only run that fails or reports low confidence gets one retry on the next tier, and the parent sees only a bounded answer.
+
+Model-created agents capture the checked executor directly from the management call. Manual writable starts require confirmation and obtain it through a queued call to that same tool using a one-use token. Pending startup is visible, cancellable and expires after one minute. Only one writer can be active, including queued startup and question waiting. All writers share the checkout with the parent, without isolation, branch locking or rollback.
+
+Agents without an explicit or saved model are routed by purpose. `models.ts` is pure (no Pi imports): version parsing, legacy filtering, the always-on Sonnet 5.5 block, deny globs, free-tier skipping, capability ranking, the purpose classifier and `pickModel`. `index.ts` calls `pickModel` from `start()` with the registry's available models and the parent model. Any error or no pick falls back to the parent model, so a start never fails because of routing. Settings (`routing`, `deny`, `budget`, `includeFree`, `thinking`) live in `mini-agents-models.json` beside the saved model. Malformed values fall back to defaults. A malformed file is never overwritten.
+
+Active agents share an above-editor progress widget. Peek uses a non-focus-taking panel or an explicit scrollable overlay, including for completed agents. Both user commands and model tool actions can list, inspect, message and stop agents. Messages answer pending questions, queue behind current work, or resume a completed conversation. Completed child sessions remain in memory until stopped or parent shutdown; failed/stopped children cannot resume. Reports and bounded logs persist per agent. Results and questions enter the parent conversation without triggering a model turn. Every execution has a 30-minute timeout including question waiting. Shutdown closes children and pending questions, invalidates startup tokens, clears UI/timers and suppresses cross-session messages. Live records are not restored after reload.
+
+### Latest model
+
+`pi-extensions/extensions/latest-model/index.ts` is a single file with no commands, config or footer. On `session_start` (after a no-network registry refresh) and on the first idle `input` after `session_compact`, it looks for an undated model of the selected model's family on the same provider whose inputs cover the current model's. If one is newer, it switches with `pi.setModel`, restores the thinking level Pi resets on that call, and notifies. It never switches while the agent is running and never selects Sonnet 5.5. It keeps a small local copy of the version helpers and does not import mini-agents.
 
 ## External Integrations
 
