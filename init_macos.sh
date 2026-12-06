@@ -27,7 +27,6 @@ source "$SCRIPT_DIR/lib/installer-ui.sh"
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
 CYAN='\033[0;36m'
 MAGENTA='\033[0;35m'
 NC='\033[0m' # No Color
@@ -124,6 +123,8 @@ is_cask_installed() {
 # Function to add to installed list
 mark_installed() {
     local package="$1"
+    # The quoted pattern is a literal, space-delimited match.
+    # shellcheck disable=SC2076
     if [[ ! " ${INSTALLED_PACKAGES[*]} " =~ " ${package} " ]]; then
         INSTALLED_PACKAGES+=("$package")
     fi
@@ -132,6 +133,8 @@ mark_installed() {
 # Function to add to already installed list
 mark_already() {
     local package="$1"
+    # The quoted pattern is a literal, space-delimited match.
+    # shellcheck disable=SC2076
     if [[ ! " ${ALREADY_SETUP_PACKAGES[*]} " =~ " ${package} " ]]; then
         ALREADY_SETUP_PACKAGES+=("$package")
     fi
@@ -140,6 +143,8 @@ mark_already() {
 # Function to add to skipped list
 mark_skipped() {
     local package="$1"
+    # The quoted pattern is a literal, space-delimited match.
+    # shellcheck disable=SC2076
     if [[ ! " ${SKIPPED_PACKAGES[*]} " =~ " ${package} " ]]; then
         SKIPPED_PACKAGES+=("$package")
     fi
@@ -443,6 +448,8 @@ setup_core() {
         if confirm_action "Install Homebrew?" "Y"; then
             echo "Installing Homebrew..."
             if [[ "$DRY_RUN" == "true" ]]; then
+                # The dry run prints this command text; nothing expands here.
+                # shellcheck disable=SC2016
                 echo 'Would run: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
             else
                 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
@@ -519,6 +526,8 @@ setup_core() {
         if confirm_action "Install Oh My Zsh?" "Y"; then
             echo "Installing Oh My Zsh..."
             if [[ "$DRY_RUN" == "true" ]]; then
+                # The dry run prints this command text; nothing expands here.
+                # shellcheck disable=SC2016
                 echo 'Would run: sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended'
             else
                 sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended

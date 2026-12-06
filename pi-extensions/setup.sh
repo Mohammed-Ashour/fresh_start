@@ -128,7 +128,8 @@ state_of() {
 # old files out of the folder Pi loads, so two gates never run at once.
 migrate_permission_gate() {
     local legacy="$TARGET/permission-gate.ts" legacy_config="$TARGET/permissions.json"
-    local backup="$PI_DIR/backups/permission-gate-$(date +%Y%m%d%H%M%S)" temporary
+    local backup temporary
+    backup="$PI_DIR/backups/permission-gate-$(date +%Y%m%d%H%M%S)"
     [[ -e "$legacy" || -e "$legacy_config" ]] || return 0
     if [[ "$DRY_RUN" == true ]]; then
         row "${GREEN}↻${NC}" "legacy gate" "$GREEN" "would move to backups" "old permission-gate.ts / permissions.json"

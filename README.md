@@ -32,7 +32,7 @@ Modular macOS development environment setup with interactive multi-select picker
 | `kubernetes` | Docker Desktop, lazydocker, kubectl, Helm, Minikube, K9s |
 | `cli-tools` | bat, eza, ripgrep, zellij |
 | `pi-extensions` | ask-questions, latest-model, context-usage, exit-command, permission-gate, share-local, codex-accounts, diff-review, diff-review-web, mini-agents, pi-web-access |
-| `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, mo-presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-review-guide, pr-splitter, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
+| `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, mo-presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-review-guide, pr-splitter, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-core, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
 
 ## Pi Skills
 
@@ -195,6 +195,26 @@ Or install through the main script:
 - without a saved or explicit model, each agent gets a model and thinking level from its purpose (`/mini-agents deny` blocks models; Sonnet 5.5 is always blocked)
 - your enabled skills drive the work; results and questions appear in the chat
 - replaces `/reviewers`, `/researchers` and `/implementer`; see `pi-extensions/extensions/mini-agents/README.md`
+
+## CI
+
+`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`. Each job runs only when its paths change (`dorny/paths-filter`). No secrets, no model calls: the extension tests use a fake model server.
+
+| Job | Runner | Checks |
+|-----|--------|--------|
+| `shell` | Ubuntu | `bash -n` and shellcheck (`-x`) on every tracked `*.sh` |
+| `installer` | macOS | every category with `--dry-run` in temporary HOME and Pi folders; the commands that could change the machine (`brew`, `curl`, `sudo`, `chsh`, `git`, `pi`, ...) are shimmed to fail, so only `brew list --cask` may run; then the Pi extension and skill dry runs |
+| `extensions` | Ubuntu | Node 22, `pi` 1.7.0 and TypeScript 7.0.2 installed globally, then `pi-extensions/test.sh` with a temporary agent folder (one web test is skipped without pi-web-access) |
+| `repo` | Ubuntu | skill front matter matches folder names, README `pi-skills` and `pi-extensions` rows match the folders, `manifest.tsv` matches, Zed settings parse as JSONC, `zsh -n` on the Powerlevel10k config |
+
+Run the same checks locally:
+
+```bash
+scripts/check-shell.sh                   # needs shellcheck: brew install shellcheck
+scripts/check-installer-dry-run.sh       # changes nothing; uses temporary folders
+scripts/check-repo.sh                    # needs node and zsh
+TSC="$(command -v tsc)" pi-extensions/test.sh   # needs pi on PATH (npm i -g @earendil-works/pi-coding-agent@1.7.0)
+```
 
 ## After Setup
 
