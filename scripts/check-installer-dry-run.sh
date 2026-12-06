@@ -24,12 +24,14 @@ SKILLS_DIR="$WORK/skills"
 mkdir -p "$SHIMS" "$HOME_DIR" "$PI_DIR" "$SKILLS_DIR"
 : > "$LOG"
 
-for name in brew curl wget sudo chsh open defaults killall launchctl git npm pi; do
+for name in brew curl wget sudo chsh open defaults killall launchctl git npm pi gh; do
     cat > "$SHIMS/$name" <<SHIM
 #!/bin/bash
 echo "$name \$*" >> "$LOG"
-# Only the read-only \`brew list\` may succeed; \`brew list --cask\` reports nothing installed.
+# Read-only probes answer "not there": \`brew list --cask\` (nothing installed) and
+# \`gh auth status\` (signed out). A real gh would write ~/.local/state/gh/device-id.
 if [[ "$name" == brew && "\$1" == list ]]; then exit 1; fi
+if [[ "$name" == gh && "\$1" == auth && "\$2" == status ]]; then exit 1; fi
 exit 97
 SHIM
     chmod +x "$SHIMS/$name"
@@ -61,7 +63,7 @@ for category in core dev-tools zed productivity kubernetes cli-tools pi-extensio
 done
 run all --all --dry-run
 
-unexpected="$(grep -v '^brew list --cask ' "$LOG" || true)"
+unexpected="$(grep -vE '^(brew list --cask |gh auth status)' "$LOG" || true)"
 if [[ -n "$unexpected" ]]; then
     echo "FAIL: dry run called commands that can change the machine:" >&2
     echo "$unexpected" >&2
