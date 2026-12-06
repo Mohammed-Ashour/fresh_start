@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const {
-  BUILTIN_PRESETS, limitHit, mergeLimits, parseLimits, parsePresets, presetLines, resolveStart,
+  BUILTIN_PRESETS, limitHit, limitWarnings, mergeLimits, parseLimits, parsePresets, presetLines, resolveStart,
 } = await import("../presets.ts");
 
 test("built-in presets fill the documented defaults", () => {
@@ -85,6 +85,7 @@ test("a bad user preset is ignored with a warning and never throws", () => {
   assert.equal(set.presets.review.tier, "strong", "an ignored entry leaves the built-in in place");
   assert.equal(set.presets.fine.tier, "fast");
   assert.deepEqual(set.presets.fine.limits, {}, "invalid limit fields are dropped");
+  assert.match(set.warnings.join("\n"), /preset "fine" limits maxCost is ignored/);
   assert.equal(set.presets.broken, undefined);
   assert.equal(set.presets.ok, undefined);
 });
@@ -98,20 +99,41 @@ test("a malformed presets value is reported and built-ins still load", () => {
   assert.deepEqual(parsePresets("text").warnings, []);
 });
 
-test("limits keep positive values only and merge field by field, later layers winning", () => {
+test("limits keep positive values only, and each field takes the smallest defined value", () => {
   assert.deepEqual(parseLimits({ maxCost: 0.5, maxOutputTokens: 1000, maxMinutes: 5 }), { maxCost: 0.5, maxOutputTokens: 1000, maxMinutes: 5 });
   assert.deepEqual(parseLimits({ maxCost: 0, maxOutputTokens: -5, maxMinutes: "5", extra: 1 }), {});
-  assert.deepEqual(parseLimits({ maxOutputTokens: 1.5 }), {});
   assert.deepEqual(parseLimits(null), {});
-  assert.deepEqual(mergeLimits({ maxCost: 1, maxMinutes: 10 }, { maxCost: 2 }, { maxMinutes: 3, maxCost: undefined }), { maxCost: 2, maxMinutes: 3 });
+  assert.deepEqual(mergeLimits({ maxCost: 1, maxMinutes: 10 }, { maxCost: 2 }, { maxMinutes: 3, maxCost: undefined }), { maxCost: 1, maxMinutes: 3 });
+  assert.deepEqual(mergeLimits({ maxCost: 1 }, undefined, { maxCost: 0.2 }), { maxCost: 0.2 }, "a lower layer narrows");
 });
 
-test("a call's limits override its preset's, which override the global defaults", () => {
-  const { presets } = parsePresets({ presets: { capped: { limits: { maxCost: 2 } } } });
+test("a global limit is a ceiling: a preset or call can lower it, never raise it", () => {
+  const { presets } = parsePresets({ presets: { capped: { limits: { maxCost: 2 } }, loose: { limits: { maxCost: 9 } } } });
   const global = { maxCost: 5, maxOutputTokens: 900 };
   assert.deepEqual(resolveStart({ preset: "capped" }, presets, false, global).limits, { maxCost: 2, maxOutputTokens: 900 });
+  assert.deepEqual(resolveStart({ preset: "loose" }, presets, false, global).limits, { maxCost: 5, maxOutputTokens: 900 });
   assert.deepEqual(resolveStart({ preset: "capped", limits: { maxCost: 0.1 } }, presets, false, global).limits, { maxCost: 0.1, maxOutputTokens: 900 });
+  assert.deepEqual(resolveStart({ limits: { maxCost: 9 } }, presets, false, global).limits, { maxCost: 5, maxOutputTokens: 900 });
   assert.deepEqual(resolveStart({}, presets, false, global).limits, global);
+});
+
+test("invalid limit fields are named in a warning, unknown ones too, and valid ones are kept", () => {
+  assert.deepEqual(limitWarnings({ maxCost: "0.5", maxOutputTokens: 1000 }, "global limits"),
+    ["global limits maxCost is ignored: it must be a positive number"]);
+  assert.deepEqual(limitWarnings({ maxOutputTokens: 2.5 }, "preset \"x\" limits"),
+    ['preset "x" limits maxOutputTokens is ignored: it must be a positive whole number']);
+  assert.match(limitWarnings({ maxcost: 1 }, "global limits")[0], /unknown limit "maxcost"/);
+  assert.match(limitWarnings("text", "global limits")[0], /must be an object/);
+  assert.deepEqual(limitWarnings({ maxCost: 1, maxMinutes: 5 }, "global limits"), []);
+  assert.deepEqual(limitWarnings(undefined, "global limits"), []);
+});
+
+test("a preset with invalid limit fields keeps its valid ones and warns about the rest", () => {
+  const set = parsePresets({ presets: { fine: { tier: "fast", limits: { maxCost: -1, maxMinutes: 5 } } } });
+  assert.deepEqual(set.presets.fine.limits, { maxMinutes: 5 });
+  assert.deepEqual(set.warnings, ['preset "fine" limits maxCost is ignored: it must be a positive number']);
+  const dropped = parsePresets({ presets: { broken: { tier: "huge", limits: { maxCost: "1" } } } });
+  assert.deepEqual(dropped.warnings.length, 1, "a preset that is ignored reports only its own error");
 });
 
 test("limit hits are checked at the cap, cost first, and are unset without limits", () => {

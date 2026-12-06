@@ -51,7 +51,7 @@ function fixture() { return mkdtempSync(join(temporary, "case-")); }
  * serves before it starts failing. A purpose containing `GATE-<name>` holds its
  * response until `open("<name>")`, so tests can control finishing order.
  */
-async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], failAfter = {}, confidence = {}, outputPrice = 0 } = {}) {
+async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], failAfter = {}, confidence = {}, outputPrice = 0, toolOnly = [] } = {}) {
   const requests = [];
   const gates = new Map();
   const gate = (name) => {
@@ -99,6 +99,11 @@ async function modelServer(mode = "success", { extraModel = false, ladder = fals
       response.write(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "enable-web", type: "function",
         function: { name: "web_enable", arguments: "{}" } }] }));
       response.write(chunk({}, "tool_calls"));
+    } else if (toolOnly.includes(parsed.model)) {
+      // A response with a tool call and no text, so it has usage but no answer.
+      response.write(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "tool-only", type: "function",
+        function: { name: "ls", arguments: "{}" } }] }));
+      response.write(chunk({}, "tool_calls", { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 }));
     } else {
       const verdict = confidence[parsed.model];
       response.write(chunk({ role: "assistant", content: verdict ? `No actionable findings.\nConfidence: ${verdict}` : "No actionable findings." }));
@@ -1739,7 +1744,7 @@ test("a manual writer preset from the command asks first and keeps the writer an
 });
 
 test("a cost limit stops the run after the response that reaches it, keeps the output and ends done", async () => {
-  const service = await modelServer("partial", { outputPrice: 1_000_000 });
+  const service = await modelServer("success", { outputPrice: 1_000_000 });
   const h = commandHarness(service);
   try {
     const started = await manage(h, { action: "start", name: "costly", purpose: "Inspect the parser", limits: { maxCost: 10 } });
@@ -1747,15 +1752,15 @@ test("a cost limit stops the run after the response that reaches it, keeps the o
     const status = await manage(h, { action: "status", id: started.id });
     assert.equal(status.state, "done");
     assert.equal(status.note, "stopped at limit: cost $10");
-    assert.equal(status.summary, "Partial finding.");
-    assert.equal(service.requests.length, 1, "the next response never starts");
+    assert.match(status.summary, /No actionable findings/);
+    assert.equal(service.requests.length, 1);
     assert.match(h.reports[0].content, /^✓ #1 costly · .*stopped at limit: cost \$10/);
-    assert.match(h.reports[0].content, /Partial finding\./);
+    assert.match(h.reports[0].content, /No actionable findings\./);
   } finally { await h.close(); }
 });
 
 test("an output token limit stops the run and keeps the answer in the widget and status", async () => {
-  const service = await modelServer("partial");
+  const service = await modelServer("success");
   const h = commandHarness(service);
   try {
     const started = await manage(h, { action: "start", name: "wordy", purpose: "Inspect the parser", limits: { maxOutputTokens: 50 } });
@@ -1767,14 +1772,14 @@ test("an output token limit stops the run and keeps the answer in the widget and
   } finally { await h.close(); }
 });
 
-test("a minutes limit stops a running agent after its output, keeping that output", async () => {
+test("a minutes limit during a tool-call response keeps the partial text, but the run fails with the reason", async () => {
   const service = await modelServer("partial");
   const h = commandHarness(service);
   try {
     const started = await manage(h, { action: "start", name: "slow", purpose: "Inspect the parser", limits: { maxMinutes: 0.02 } });
     const waited = await manage(h, { action: "wait", ids: [started.id], timeoutSeconds: 30 });
     assert.equal(waited.outcome, "done");
-    assert.equal(waited.agents[0].state, "done");
+    assert.equal(waited.agents[0].state, "failed");
     assert.equal(waited.agents[0].note, "stopped at limit: minutes 0.02");
     assert.equal(waited.agents[0].summary, "Partial finding.");
     assert.equal(service.requests.length, 2);
@@ -1798,7 +1803,7 @@ test("a minutes limit with no answer ends failed with the reason, and a limit st
   } finally { await h.close(); }
 });
 
-test("global limits apply to every start, and a call's limit overrides them", async () => {
+test("global limits apply to every start, and a call can lower but not raise them", async () => {
   const service = await modelServer("success");
   const h = commandHarness(service);
   const settingsPath = join(h.agentDir, "mini-agents-models.json");
@@ -1809,9 +1814,84 @@ test("global limits apply to every start, and a call's limit overrides them", as
     assert.equal((await manage(h, { action: "status", id: capped.id })).note, "stopped at limit: output tokens 50");
     const loose = await manage(h, { action: "start", name: "loose", purpose: "Inspect the parser", limits: { maxOutputTokens: 1000 } });
     await waitFor(() => h.reports.length === 2);
-    const status = await manage(h, { action: "status", id: loose.id });
+    assert.equal((await manage(h, { action: "status", id: loose.id })).note, "stopped at limit: output tokens 50", "the ceiling holds");
+  } finally { await h.close(); }
+});
+
+test("invalid limit values warn once each, and the valid limits still apply", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  writeFileSync(join(h.agentDir, "mini-agents-models.json"), JSON.stringify({
+    limits: { maxCost: "0.5", maxOutputTokens: 50 }, presets: { wordy: { limits: { maxMinutes: 0 } } },
+  }));
+  try {
+    const first = await manage(h, { action: "start", name: "one", purpose: "Inspect the parser", preset: "wordy" });
+    await waitFor(() => h.reports.length === 1);
+    await manage(h, { action: "start", name: "two", purpose: "Inspect the parser", preset: "wordy" });
+    await waitFor(() => h.reports.length === 2);
+    const warnings = h.notifications.filter((item) => item.level === "warning").map((item) => item.message);
+    assert.equal(warnings.filter((message) => /global limits maxCost is ignored/.test(message)).length, 1);
+    assert.equal(warnings.filter((message) => /preset "wordy" limits maxMinutes is ignored/.test(message)).length, 1);
+    assert.equal((await manage(h, { action: "status", id: first.id })).note, "stopped at limit: output tokens 50", "the valid global cap still applies");
+  } finally { await h.close(); }
+});
+
+test("an unparseable settings file warns once, says presets and limits are off, and never repeats per start", async () => {
+  const service = await modelServer("success", { ladder: true });
+  const h = commandHarness(service);
+  writeFileSync(join(h.agentDir, "mini-agents-models.json"), "{ not json");
+  try {
+    await manage(h, { action: "start", name: "one", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 1);
+    await manage(h, { action: "start", name: "two", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 2);
+    const warnings = h.notifications.filter((item) => item.level === "warning" && /cannot be parsed/.test(item.message));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].message, /user presets and limits are off/);
+    assert.equal(h.notifications.filter((item) => /ignoring .*mini-agents-models\.json/.test(item.message)).length, 0, "no second warning about the saved model");
+  } finally { await h.close(); }
+});
+
+test("a limit that stops an escalated retry before any answer keeps the first answer done with the limit note", async () => {
+  // The fast answer costs about $0.0011, under the $0.002 cap. The retry's text-less response pushes the run past it.
+  const service = await modelServer("success", { ladder: true, confidence: { "fixture-lite": "low" }, toolOnly: ["fixture-pro"] });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src", limits: { maxCost: 0.002 } });
+    await waitFor(() => h.reports.length === 1);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"]);
+    const status = await manage(h, { action: "status", id: started.id });
     assert.equal(status.state, "done");
-    assert.equal(status.note, undefined);
+    assert.equal(status.confidence, "low");
+    assert.equal(status.model, "mini-fixture/fixture-lite");
+    assert.match(status.summary, /No actionable findings/);
+    assert.match(status.note, /stopped at limit: cost \$0\.002 · retry on mini-fixture\/fixture-pro failed/);
+    assert.match(h.reports[0].content, /^✓ #1 lookup/);
+  } finally { await h.close(); }
+});
+
+test("a follow-up to a limit-stopped agent names the limit and asks for a new agent", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "wordy", purpose: "Inspect the parser", limits: { maxOutputTokens: 50 } });
+    await waitFor(() => h.reports.length === 1);
+    await assert.rejects(manage(h, { action: "message", id: started.id, message: "Go deeper" }), /stopped at limit: output tokens 50\. Start a new agent\./);
+  } finally { await h.close(); }
+});
+
+test("a preset tool name the parent cannot call fails the start before anything launches", async () => {
+  const service = await modelServer("write");
+  const h = commandHarness(service);
+  writeFileSync(join(h.agentDir, "mini-agents-models.json"), JSON.stringify({
+    presets: { writer: { readOnly: false, tools: ["read", "no_such_tool"] } },
+  }));
+  try {
+    await command(h, "--write bootstrap: Prepare parent executor");
+    await waitFor(() => h.reports.length === 1);
+    const parentContext = h.parent.extensionRunner.createToolContext("direct", undefined);
+    await assert.rejects(manage(h, { action: "start", name: "fixer", purpose: "Fix it", preset: "writer" }, parentContext), /Preset tools not callable.*no_such_tool/);
+    assert.equal((await manage(h, { action: "list" })).length, 1, "no agent was started");
   } finally { await h.close(); }
 });
 

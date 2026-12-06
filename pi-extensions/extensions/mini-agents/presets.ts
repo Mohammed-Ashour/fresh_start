@@ -7,7 +7,7 @@ import type { Tier } from "./models.ts";
 export interface Limits { maxCost?: number; maxOutputTokens?: number; maxMinutes?: number }
 const LIMIT_KEYS = ["maxCost", "maxOutputTokens", "maxMinutes"] as const;
 
-/** Keeps positive numbers only. Invalid fields are dropped. */
+/** Keeps positive numbers only. Invalid fields are dropped; `limitWarnings` says which ones. */
 export function parseLimits(raw: unknown): Limits {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const limits: Limits = {};
@@ -17,10 +17,30 @@ export function parseLimits(raw: unknown): Limits {
   return limits;
 }
 
-/** Later layers win field by field, so a call can override one limit of a preset. */
+/** One warning per ignored field, so a typo such as `"maxCost":"0.5"` never silently removes a cap. */
+export function limitWarnings(raw: unknown, where: string): string[] {
+  if (raw === undefined) return [];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [`${where} must be an object; they are ignored`];
+  const kept = parseLimits(raw) as Record<string, unknown>;
+  return Object.entries(raw).flatMap(([key, value]) => {
+    if (!(LIMIT_KEYS as readonly string[]).includes(key)) return [`${where} has unknown limit "${key}"; it is ignored`];
+    if (kept[key] !== undefined) return [];
+    const need = key === "maxOutputTokens" ? "a positive whole number" : "a positive number";
+    return [`${where} ${key} is ignored: it must be ${need}`];
+  });
+}
+
+/**
+ * A global limit is a ceiling: each field takes the smallest defined value among the layers,
+ * so a preset or call can lower a limit but never raise one set globally.
+ */
 export function mergeLimits(...layers: (Limits | undefined)[]): Limits {
   const merged: Limits = {};
-  for (const layer of layers) for (const key of LIMIT_KEYS) if (layer?.[key] !== undefined) merged[key] = layer[key];
+  for (const layer of layers) for (const key of LIMIT_KEYS) {
+    const value = layer?.[key];
+    const current = merged[key];
+    if (value !== undefined) merged[key] = current === undefined ? value : Math.min(current, value);
+  }
   return merged;
 }
 
@@ -59,7 +79,7 @@ export const BUILTIN_PRESETS: PresetMap = {
 };
 
 /** Validates one user preset. Returns the preset, or the reason it is ignored. */
-function readPreset(value: unknown): Preset | string {
+function readPreset(value: unknown, name: string, warnings: string[]): Preset | string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "it must be an object";
   const r = value as Record<string, unknown>;
   const preset: Preset = {};
@@ -88,7 +108,10 @@ function readPreset(value: unknown): Preset | string {
     if (typeof r.model !== "string" || !r.model.includes("/")) return "model must be provider/model-id";
     preset.model = r.model;
   }
-  if (r.limits !== undefined) preset.limits = parseLimits(r.limits);
+  if (r.limits !== undefined) {
+    warnings.push(...limitWarnings(r.limits, `preset "${name}" limits`));
+    preset.limits = parseLimits(r.limits);
+  }
   return preset;
 }
 
@@ -106,8 +129,10 @@ export function parsePresets(raw: unknown): PresetSet {
   for (const [key, value] of Object.entries(entries)) {
     const name = key.trim();
     if (!/^[^\s:]+$/.test(name)) { warnings.push(`preset "${key}" ignored: name must have no spaces or colons`); continue; }
-    const result = readPreset(value);
+    const notes: string[] = [];
+    const result = readPreset(value, name, notes);
     if (typeof result === "string") { warnings.push(`preset "${name}" ignored: ${result}`); continue; }
+    warnings.push(...notes);
     presets[name] = result;
     user.add(name);
   }

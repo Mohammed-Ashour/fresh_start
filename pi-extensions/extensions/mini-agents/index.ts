@@ -21,7 +21,7 @@ import {
 
 import { readGithubData, readGithubPr, readPrFile, type PrSnapshot } from "./github.ts";
 import { alwaysDenied, keyOf, matchesAny, nextTier, parseSettings, pickModel, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
-import { limitHit, parseLimits, parsePresets, presetLines, resolveStart, type Limits, type PresetSet } from "./presets.ts";
+import { limitHit, limitWarnings, parseLimits, parsePresets, presetLines, resolveStart, type Limits, type PresetSet } from "./presets.ts";
 
 type State = "starting" | "running" | "done" | "failed" | "cancelled";
 export type Confidence = "high" | "medium" | "low";
@@ -62,6 +62,8 @@ export interface Job {
   confidence?: Confidence;
   /** The limit that stopped the run, e.g. `cost $0.5`. Set once; a limit-stopped run never resumes. */
   limit?: string;
+  /** Why the latest assistant response ended, such as `stop` or `toolUse`. Only `stop` is a complete answer. */
+  stopReason?: string;
   session?: AgentSession;
   question?: { text: string; answer: (text: string) => void };
 }
@@ -238,11 +240,15 @@ export function addLog(job: Job, entry: string): void {
   if (job.log.length > LOG_LIMIT) job.log.splice(0, job.log.length - LOG_LIMIT);
 }
 
-/** A limit stop keeps the answer: done with the note when there is output, otherwise failed with the same reason. */
+/**
+ * A limit stop keeps what the run has. It ends done only when the last response finished normally
+ * (`stop`) with text. Otherwise it ends failed, with the reason, and any partial text stays in the report.
+ */
 export function settleLimit(job: Job): void {
   const note = `stopped at limit: ${job.limit}`;
-  job.state = job.output.trim() ? "done" : "failed";
-  job.activity = note;
+  const complete = job.stopReason === "stop" && job.output.trim().length > 0;
+  job.state = complete ? "done" : "failed";
+  job.activity = !complete && job.output.trim() ? `${note}; answer cut short (${job.stopReason ?? "no response"})` : note;
   addLog(job, `⏹ ${note}`);
 }
 
@@ -753,6 +759,7 @@ export async function runJob(
       }
       if (event.type === "message_end") {
         if (event.message.role === "assistant") {
+          job.stopReason = event.message.stopReason;
           addUsage(job, event.message.usage);
           const hit = limitHit(job, resources.limits);
           if (hit) resources.onLimit?.(hit);
@@ -800,10 +807,16 @@ export async function runJob(
   }
 }
 
+/** Names the parent session cannot call for children. Hidden tools, the management tool and `ask_user` never qualify. */
+export function uncallableTools(parent: ExtensionToolContext, names: string[]): string[] {
+  const callable = new Set(parent.tools.filter((tool) => tool.name !== START_TOOL && tool.name !== "ask_user").map((tool) => tool.name));
+  return names.filter((name) => !callable.has(name));
+}
+
 /** Proxy only callable parent tools. Never execute their implementations directly. */
 export function createParentTools(parent: ExtensionToolContext, signal: AbortSignal, selected?: string[]) {
   const available = parent.tools.filter((tool) => tool.name !== START_TOOL && tool.name !== "ask_user");
-  if (selected?.some((name) => !available.some((tool) => tool.name === name))) throw new Error("Requested tool is not callable in the parent session");
+  if (uncallableTools(parent, selected ?? []).length) throw new Error("Requested tool is not callable in the parent session");
   return available.filter((tool) => !selected || selected.includes(tool.name)).map((tool) => defineTool({
     name: tool.name, label: tool.label, description: tool.description, parameters: tool.parameters,
     async execute(_id, args, toolSignal, onUpdate) {
@@ -1059,7 +1072,8 @@ export default function miniAgents(pi: ExtensionAPI): void {
     run.job.output = first.output || run.job.output;
     run.retryFailure = `retry on ${failedOn} failed: ${run.job.activity}`;
     addLog(run.job, run.retryFailure);
-    if (first.state === "done" && !run.controller.signal.aborted) {
+    // A limit stop is not a cancel: the first answer still stands, with the limit note.
+    if (first.state === "done" && (!run.controller.signal.aborted || run.job.limit)) {
       run.job.state = "done";
       run.job.activity = "Finished";
       run.job.confidence = "low";
@@ -1157,19 +1171,30 @@ export default function miniAgents(pi: ExtensionAPI): void {
     options: AgentOptions; conversation?: string; parent?: ExtensionToolContext; manual: boolean; ctx: ExtensionContext;
     preset?: string; limits: Limits;
   }
-  /** Presets and global limits, re-read on each start. Bad entries are reported once per session. */
+  /** Each distinct warning shows once per session, once a UI is bound. */
   const warned = new Set<string>();
-  function presetConfig(): { set: PresetSet; limits: Limits } {
+  function warnOnce(message: string): void {
+    if (warned.has(message) || !uiContext) return;
+    warned.add(message);
+    uiContext.ui.notify(`mini-agents: ${message}`, "warning");
+  }
+  /**
+   * Presets and global limits, re-read on each start. A file that cannot be parsed turns user presets
+   * and limits off, and the saved model is ignored in `prepare`.
+   */
+  function presetConfig(): { set: PresetSet; limits: Limits; broken: boolean } {
     let raw: unknown;
-    try { raw = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined; } catch { raw = undefined; }
-    const set = parsePresets(raw);
-    const limits = raw && typeof raw === "object" && !Array.isArray(raw) ? parseLimits(Reflect.get(raw, "limits")) : {};
-    for (const warning of set.warnings) {
-      if (warned.has(warning) || !uiContext) continue;
-      warned.add(warning);
-      uiContext.ui.notify(`mini-agents: ${warning}`, "warning");
+    let broken = false;
+    try { raw = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined; } catch { broken = true; }
+    if (raw !== undefined && (!raw || typeof raw !== "object" || Array.isArray(raw))) broken = true;
+    if (broken) {
+      warnOnce(`${configPath} cannot be parsed: user presets and limits are off, and the saved model and routing settings use defaults until it is fixed`);
+      return { set: parsePresets(undefined), limits: {}, broken };
     }
-    return { set, limits };
+    const set = parsePresets(raw);
+    const globalLimits = raw && typeof raw === "object" ? Reflect.get(raw, "limits") : undefined;
+    for (const warning of [...set.warnings, ...limitWarnings(globalLimits, "global limits")]) warnOnce(warning);
+    return { set, limits: parseLimits(globalLimits), broken };
   }
   const webInstalled = (): boolean => existsSync(join(getAgentDir(), "npm/node_modules/pi-web-access/dist/index.js"));
   /**
@@ -1188,6 +1213,9 @@ export default function miniAgents(pi: ExtensionAPI): void {
     if (resolved.readOnly === false) {
       ensureWriterAvailable();
       if (!parent && !manual) throw new Error("Writable execution needs a checked parent tool context.");
+      // A bad tool name fails here, before anything launches. A manual start has no parent yet; it is checked at startup.
+      const missing = parent && resolved.tools ? uncallableTools(parent, resolved.tools) : [];
+      if (missing.length) throw new Error(`Preset tools not callable in the parent session: ${missing.join(", ")}`);
     } else if (resolved.tools) throw new Error("tools selects parent capabilities and requires readOnly: false.");
     if (resolved.web && !webInstalled()) {
       throw new Error("Research needs pi-web-access. Install with: pi install npm:pi-web-access");
@@ -1196,8 +1224,10 @@ export default function miniAgents(pi: ExtensionAPI): void {
     // Precedence: explicit model (a preset's model counts) > saved default > purpose routing > parent model > first available.
     // A broken settings file must not stop agents: warn and ignore the saved model.
     let savedModel: string | undefined;
-    try { savedModel = readDefaults(configPath).model; } catch (error) {
-      uiContext?.ui.notify(`mini-agents: ignoring ${configPath}: ${error instanceof Error ? error.message : String(error)}`, "warning");
+    if (!config.broken) {
+      try { savedModel = readDefaults(configPath).model; } catch (error) {
+        warnOnce(`ignoring ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
     const modelId = resolved.model || savedModel;
     const conversation = params.context ? conversationText(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages) : undefined;
@@ -1297,6 +1327,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
   }
   /** Throws when the agent cannot take a message. Runs before any input prompt opens. */
   function ensureMessageable(run: Run): void {
+    if (run.job.limit) throw new Error(`stopped at limit: ${run.job.limit}. Start a new agent.`);
     if (run.controller.signal.aborted || ["failed", "cancelled"].includes(run.job.state)) throw new Error("This agent is closed. Start a new agent.");
     if (!active(run) && run.options.readOnly === false) ensureWriterAvailable(run);
   }

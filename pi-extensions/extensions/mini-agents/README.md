@@ -46,7 +46,7 @@ User presets go in `~/.pi/agent/mini-agents-models.json` under `presets`. A user
 }
 ```
 
-A bad entry is ignored with a warning, once per session, and never stops a start. Presets are listed in the model tool's description when it loads, so run `/reload` after editing them.
+A bad entry is ignored with a warning, and an invalid limit field is dropped with a warning naming it. Each warning shows once per session, and none stops a start. If the settings file cannot be parsed, user presets and limits are off and the saved model is ignored, with one warning saying so. Presets are listed in the model tool's description when it loads, so run `/reload` after editing them.
 
 ## Limits
 
@@ -54,18 +54,18 @@ Optional `limits` stop an agent that uses too much:
 
 | Limit | Meaning |
 |---|---|
-| `maxCost` | USD, as the provider reports it. Zero when the provider reports no cost, so the limit never triggers |
+| `maxCost` | USD, from pi's reported cost, which falls back to the model's catalog price. A model priced at zero never reaches it |
 | `maxOutputTokens` | Output tokens, the same count as `↓` |
-| `maxMinutes` | Minutes for one execution. Capped at the 30-minute run limit, so it never raises it |
+| `maxMinutes` | Minutes for one execution. Capped at the 30-minute run limit, so it never raises it. Under five minutes it also means no escalation retry, since a retry needs five minutes left |
 
-Limits can be set globally in the settings file (`"limits": {...}`), in a preset, or per call. Each field resolves call, then preset, then global. Cost and output tokens are checked after each model response, so the response that crosses the limit is kept and the run stops after it. Tokens and cost add up across a run.
+Limits can be set globally in the settings file (`"limits": {...}`), in a preset, or per call. A global limit is a ceiling: each field takes the smallest defined value among global, preset and call, so a preset or call can lower it but never raise it. Cost and output tokens are checked after each model response, so the response that crosses the limit is kept and the run stops after it. Tokens and cost add up across a run.
 
 When a limit is reached, the child is aborted like a cancel, keeps the answer it has, and the run ends:
 
-- `done` with `stopped at limit: <which>` when it has output, such as `cost $0.5` or `output tokens 50000` or `minutes 5`
-- `failed` with the same reason when it has no output
+- `done` with `stopped at limit: <which>` when the last response finished normally and has text, such as `cost $0.5` or `output tokens 50000` or `minutes 5`
+- `failed` with the same reason otherwise: no output, or a response cut short by the limit (for example during a tool call). Any partial text stays in the report and the `summary`
 
-A limit stop is never retried, and a stopped agent takes no follow-up messages. Start another one. The widget and dashboard show `⏹ limit`, and `status`, `wait` and the completion header carry the note.
+A limit stop is never retried, and a stopped agent takes no follow-up messages; a reply gets `stopped at limit: <which>. Start a new agent.` If a limit stops an escalated retry before it answers, the first answer stands: the run ends done with the first model, and the note shows both the limit and the failed retry. The widget and dashboard show `⏹ limit`, and `status`, `wait` and the completion header carry the note.
 
 Options:
 - `--preset <name>` starts from a preset (see Presets below). Flags you pass still win.
