@@ -53,6 +53,7 @@ flowchart TD
 ### Background mini-agents
 
 `pi-extensions/extensions/mini-agents/index.ts` registers one `/mini-agents` command and one model-only `mini_agents` management tool. Both create the same session-local agent records with stable IDs, names, purposes, capability options, state, questions, and report paths. Separate reviewer/researcher/implementer types and per-role model defaults are replaced by read-only defaults and optional parent tools, web access, pinned PR snapshots, model selection and conversation context. Enabled skills are captured from the parent command or pre-run event; children discover repository instructions through Pi's resource loader.
+Presets and limits live in `pi-extensions/extensions/mini-agents/presets.ts`, a pure module: built-in and user presets resolve beneath explicit call fields, and cost, output-token and minute limits stop a run gracefully through its normal abort path, keeping the answer so far.
 
 Each agent captures its launch cwd, branch and commit. Resource discovery, tool paths and GitHub resolution use the launch directory, including after queued startup. Writable children reject parent executors from another directory. Optional PR snapshots and fixed authenticated GitHub reads remain in `pi-extensions/extensions/mini-agents/github.ts`. Snapshot source reads are pinned; comments, reviews, thread status, checks and Actions evidence are live and paginated. Optional web access loads installed pi-web-access. These fixed read-only helpers execute locally in the child.
 

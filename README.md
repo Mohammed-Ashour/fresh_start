@@ -191,6 +191,7 @@ Or install through the main script:
 - read-only by default; `--write` adds the parent's callable tools with live permission checks in the shared checkout
 - `--web` adds pi-web-access; `--pr` pins a committed PR snapshot through authenticated `gh`
 - `--context` includes the parent conversation; `model` saves one model default, or `auto (by purpose)`
+- presets (`--preset review|research|explore|tests`, or your own in `mini-agents-models.json`) fill in defaults for an agent; per-agent `limits` on cost, output tokens or minutes stop a run gracefully and keep its answer
 - without a saved or explicit model, each agent gets a model and thinking level from its purpose (`/mini-agents deny` blocks models; Sonnet 5.5 is always blocked)
 - your enabled skills drive the work; results and questions appear in the chat
 - replaces `/reviewers`, `/researchers` and `/implementer`; see `pi-extensions/extensions/mini-agents/README.md`
