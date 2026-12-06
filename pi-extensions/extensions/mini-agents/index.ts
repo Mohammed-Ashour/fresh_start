@@ -126,9 +126,6 @@ const TOOL_VERB: Record<string, string> = {
   web_search: "searching web", fetch_content: "fetching", source_check: "checking sources",
   get_search_content: "reading web results", web_enable: "enabling web", ask_user: "asking",
 };
-/** Widget shows live agents plus agents that finished within this window, at most this many. */
-const RECENT_MS = 5 * 60_000;
-const RECENT_LIMIT = 3;
 /** Finished runs kept in memory for status, list and follow-ups. */
 const FINISHED_LIMIT = 50;
 const LOG_LIMIT = 500;
@@ -359,13 +356,6 @@ export function pruneRuns<T extends { id: number; ended?: number; job: { state: 
   const dropped = finished.slice(limit).map((run) => run.id);
   for (const id of dropped) runs.delete(id);
   return dropped;
-}
-
-/** Combined totals when more than one agent ran. */
-export function totalLine(count: number, tokens: number, cost: number, width: number, paint: Paint): string {
-  const cents = formatCost(cost);
-  const parts = ["total", `${count} agents`, ...(tokens > 0 ? [tokenLabel(tokens)] : []), ...(cents ? [cents] : [])];
-  return truncateToWidth(paint("muted", parts.join(" · ")), width);
 }
 
 /** The header that leads the completion notice. Plain text, no colors. */
@@ -914,22 +904,15 @@ export default function miniAgents(pi: ExtensionAPI): void {
     const ctx = uiContext;
     const now = Date.now();
     settle(now);
-    const all = [...runs.values()];
-    const recent = (run: Run): boolean => run.ended !== undefined && now - run.ended < RECENT_MS;
-    const shown = [
-      ...all.filter(active),
-      ...all.filter((run) => !active(run) && recent(run)).sort((a, b) => b.ended! - a.ended!).slice(0, RECENT_LIMIT),
-    ].map((run) => agentView(run, now));
-    const totalTokens = all.reduce((sum, run) => sum + run.job.tokens, 0);
-    const totalCost = all.reduce((sum, run) => sum + run.job.cost, 0);
-    // The clock runs only while something on screen can change: a live agent, a recent finish, or the peek panel.
-    if (all.some((run) => active(run) || recent(run)) || peekTarget && active(peekTarget)) clock ??= setInterval(refresh, 1000);
+    // Only agents that can still change are shown. A pending question keeps the state live, so `active` covers it.
+    const shown = [...runs.values()].filter(active).map((run) => agentView(run, now));
+    // The clock runs only while the widget or the peek panel can change.
+    if (shown.length || peekTarget && active(peekTarget)) clock ??= setInterval(refresh, 1000);
     else { clearInterval(clock); clock = undefined; }
     ctx.ui.setWidget("mini-agents", shown.length ? (tui, theme) => ({
       render: (width: number) => {
         const paint: Paint = (color, text) => theme.fg(color, text);
         const lines = shown.map((view) => agentLine(view, width, paint));
-        if (all.length > 1) lines.push(totalLine(all.length, totalTokens, totalCost, width, paint));
         const cap = widgetCap(tui.terminal?.rows);
         if (lines.length <= cap) return lines;
         return [...lines.slice(0, cap - 1), truncateToWidth(paint("muted", `+${lines.length - cap + 1} more · alt+m`), width)];

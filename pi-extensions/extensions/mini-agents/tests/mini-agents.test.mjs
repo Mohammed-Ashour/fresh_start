@@ -1080,13 +1080,10 @@ test("usage reaches status, the completion header and the widget totals", async 
     assert.match(h.reports[0].content, /^✓ #1 lookup · \d+s · ↓50 · <\$0\.01 · fixture-pro\n\nNo actionable findings\.$/);
     await manage(h, { action: "start", name: "second", purpose: "list the files in src", model: "mini-fixture/fixture-pro" });
     await waitFor(() => h.reports.length === 2);
-    const widget = h.widgets.filter(Boolean).at(-1);
-    const lines = widget({}, { fg: (_color, text) => text }).render(120);
-    assert.equal(lines.length, 3);
-    // Most recently finished first.
-    assert.match(lines[0], /^✓ #2 second/);
-    assert.match(lines[1], /^✓ #1 lookup/);
-    assert.match(lines[2], /^total · 2 agents · ↓100 · <\$0\.01$/);
+    // Finished agents leave the widget at once; the dashboard header carries the totals.
+    assert.equal(h.widgets.at(-1), undefined);
+    await command(h, "");
+    assert.match(h.peeks.at(-1)[0], /Mini-agents · 0 active · 2 total · ↓100 · <\$0\.01$/);
   } finally { await h.close(); }
 });
 
@@ -1130,19 +1127,51 @@ test("widget caps its height to a third of the terminal and names what is hidden
     for (let index = 1; index <= 8; index++) await manage(h, { action: "start", name: `agent${index}`, purpose: "Wait" });
     const widget = h.widgets.filter(Boolean).at(-1);
     const tall = widget({ terminal: { rows: 30 } }, theme).render(120);
-    assert.equal(tall.length, 9);
+    assert.equal(tall.length, 8);
     assert.doesNotMatch(tall.join("\n"), /more · alt\+m/);
     const short = widget({ terminal: { rows: 12 } }, theme).render(120);
     assert.equal(short.length, 4);
     assert.match(short[0], /#1 agent1/);
-    assert.equal(short.at(-1), "+6 more · alt+m");
+    assert.equal(short.at(-1), "+5 more · alt+m");
     const unknown = widget({}, theme).render(120);
     assert.equal(unknown.length, 6);
-    assert.equal(unknown.at(-1), "+4 more · alt+m");
+    assert.equal(unknown.at(-1), "+3 more · alt+m");
     for (const width of [8, 40]) {
       for (const line of widget({ terminal: { rows: 12 } }, theme).render(width)) assert.ok(visibleWidth(line) <= width);
     }
     assert.equal(extension.widgetCap(2), 1);
+  } finally { await h.close(); }
+});
+
+test("the widget holds only live agents: a finished one clears it and stops its clock", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  const theme = { fg: (_color, text) => text };
+  try {
+    await manage(h, { action: "start", name: "one", purpose: "GATE-one list the files" });
+    assert.equal(h.widgets.filter(Boolean).at(-1)({}, theme).render(120).length, 1);
+    service.open("one");
+    await waitFor(() => h.reports.length === 1);
+    assert.equal(h.widgets.at(-1), undefined, "no widget once the last agent finished");
+    const updates = h.widgets.length;
+    t.mock.timers.tick(5000);
+    assert.equal(h.widgets.length, updates, "the clock stopped");
+  } finally { await h.close(); }
+});
+
+test("the widget shows an agent waiting on a question, then clears when it finishes", async () => {
+  const service = await modelServer("question");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "clarify", purpose: "Ask a question" });
+    await waitFor(() => h.questions.length === 1);
+    const lines = h.widgets.filter(Boolean).at(-1)({}, { fg: (_color, text) => text }).render(120);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /\? Which file should I change/);
+    await manage(h, { action: "message", id: 1, message: "src/main.ts" });
+    await waitFor(() => h.reports.length === 1);
+    assert.equal(h.widgets.at(-1), undefined);
   } finally { await h.close(); }
 });
 
@@ -1357,8 +1386,8 @@ test("a routed read-only agent escalates once on failure or low confidence, keep
     assert.equal(status.escalatedFrom, "mini-fixture/fixture-lite");
     assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"]);
     assert.match(h.reports[0].content, /^✓ #1 lookup .*fixture-pro · escalated from mini-fixture\/fixture-lite/);
-    const widget = h.widgets.filter(Boolean).at(-1)({}, { fg: (_color, text) => text }).render(120);
-    assert.match(widget.join("\n"), /↻ fixture-pro/);
+    await command(h, "");
+    assert.match(h.peeks.at(-1).join("\n"), /↻ fixture-pro/);
   } finally { await h.close(); }
   }
   {
@@ -1372,8 +1401,6 @@ test("a routed read-only agent escalates once on failure or low confidence, keep
     assert.equal(status.model, "mini-fixture/fixture-pro");
     assert.equal(status.confidence, "high");
     assert.equal(status.escalatedFrom, "mini-fixture/fixture-lite");
-    const widget = h.widgets.filter(Boolean).at(-1)({}, { fg: (_color, text) => text }).render(120);
-    assert.match(widget.join("\n"), /high/);
   } finally { await h.close(); }
   }
 });
@@ -1672,7 +1699,7 @@ test("a cost limit stops the run after the response that reaches it, keeps the o
   } finally { await h.close(); }
 });
 
-test("an output token limit stops the run and keeps the answer in the widget and status", async () => {
+test("an output token limit stops the run and keeps the answer in the dashboard and status", async () => {
   const service = await modelServer("success");
   const h = commandHarness(service);
   try {
@@ -1680,8 +1707,9 @@ test("an output token limit stops the run and keeps the answer in the widget and
     await waitFor(() => h.reports.length === 1);
     assert.equal((await manage(h, { action: "status", id: started.id })).state, "done");
     assert.equal(service.requests.length, 1);
-    const widget = h.widgets.filter(Boolean).at(-1)({}, { fg: (_color, text) => text }).render(160);
-    assert.match(widget.join("\n"), /⏹ limit/);
+    assert.match((await manage(h, { action: "status", id: started.id })).note, /stopped at limit: output tokens 50/);
+    await command(h, "");
+    assert.match(h.peeks.at(-1).join("\n"), /⏹ limit/);
   } finally { await h.close(); }
 });
 
