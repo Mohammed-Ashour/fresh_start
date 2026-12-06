@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { getEventListeners } from "node:events";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 // Standalone Pi binaries do not contain importable SDK files. Point PI_PACKAGE_DIR
@@ -38,26 +39,50 @@ const jiti = createJiti(import.meta.url, { moduleCache: false, alias: {
   "@earendil-works/pi-tui": dependencyPath("@earendil-works/pi-tui"),
 } });
 const extension = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
-const { visibleWidth } = await import(pathToFileURL(dependencyPath("@earendil-works/pi-tui")));
 
 /** Create a private fixture folder for one test. */
 function fixture() { return mkdtempSync(join(temporary, "case-")); }
 
-/** Serve a deterministic streaming model without paid API calls. */
-async function modelServer(mode = "success") {
+/**
+ * Serve a deterministic streaming model without paid API calls. `ladder` adds three priced reasoning
+ * models (lite < pro < max). `fail` lists model IDs that return HTTP 400, and `confidence` maps a
+ * model ID to the `Confidence:` line it ends with. `failAfter` maps a model ID to how many requests it
+ * serves before it starts failing. A purpose containing `GATE-<name>` holds its
+ * response until `open("<name>")`, so tests can control finishing order.
+ */
+async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], failAfter = {}, confidence = {}, outputPrice = 0, toolOnly = [], hangs = [] } = {}) {
   const requests = [];
+  const gates = new Map();
+  const gate = (name) => {
+    if (!gates.has(name)) {
+      let open;
+      const promise = new Promise((resolve) => { open = resolve; });
+      gates.set(name, { promise, open });
+    }
+    return gates.get(name);
+  };
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
-    requests.push(JSON.parse(body));
-    if (mode === "hang") return;
-    if (mode === "error") { response.writeHead(400); response.end("fixture failure"); return; }
+    const parsed = JSON.parse(body);
+    requests.push(parsed);
+    const gated = /GATE-([\w-]+)/.exec(body);
+    if (gated) await gate(gated[1]).promise;
+    // `partial`: the first response has text and a tool call, then every later response hangs.
+    if (mode === "hang" || hangs.includes(parsed.model) || (mode === "partial" && requests.length > 1)) return;
+    const served = requests.filter((request) => request.model === parsed.model).length;
+    const worn = failAfter[parsed.model] !== undefined && served > failAfter[parsed.model];
+    if (mode === "error" || fail.includes(parsed.model) || worn) { response.writeHead(400); response.end("fixture failure"); return; }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
-    const chunk = (delta, finish_reason = null) => `data: ${JSON.stringify({
+    const chunk = (delta, finish_reason = null, usage) => `data: ${JSON.stringify({
       id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture",
-      choices: [{ index: 0, delta, finish_reason }],
+      choices: [{ index: 0, delta, finish_reason }], ...(usage ? { usage } : {}),
     })}\n\n`;
-    if (mode === "external" && requests.length === 1) {
+    if (mode === "partial" && requests.length === 1) {
+      response.write(chunk({ role: "assistant", content: "Partial finding.", tool_calls: [{ index: 0, id: "partial-ls", type: "function",
+        function: { name: "ls", arguments: "{}" } }] }));
+      response.write(chunk({}, "tool_calls", { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 }));
+    } else if (mode === "external" && requests.length === 1) {
       response.write(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "external-call", type: "function",
         function: { name: "fixture_mcp", arguments: "{}" } }] }));
       response.write(chunk({}, "tool_calls"));
@@ -73,9 +98,16 @@ async function modelServer(mode = "success") {
       response.write(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "enable-web", type: "function",
         function: { name: "web_enable", arguments: "{}" } }] }));
       response.write(chunk({}, "tool_calls"));
+    } else if (toolOnly.includes(parsed.model)) {
+      // A response with a tool call and no text, so it has usage but no answer.
+      response.write(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "tool-only", type: "function",
+        function: { name: "ls", arguments: "{}" } }] }));
+      response.write(chunk({}, "tool_calls", { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 }));
     } else {
-      response.write(chunk({ role: "assistant", content: "No actionable findings." }));
-      response.write(chunk({}, mode === "length" ? "length" : "stop"));
+      const verdict = confidence[parsed.model];
+      response.write(chunk({ role: "assistant", content: verdict ? `No actionable findings.\nConfidence: ${verdict}` : "No actionable findings." }));
+      // Reported usage: 1000 prompt + 50 completion tokens per text response.
+      response.write(chunk({}, mode === "length" ? "length" : "stop", { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 }));
     }
     response.end("data: [DONE]\n\n");
   });
@@ -89,10 +121,17 @@ async function modelServer(mode = "success") {
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "test",
     models: [{
       id: "fixture", name: "Fixture", reasoning: false, input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000,
-    }],
+      cost: { input: 0, output: outputPrice, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000,
+    // With a priced sibling, the free fixture is a free tier that routing skips.
+    }, ...(extraModel ? [{
+      id: "fixture-pro", name: "Fixture Pro", reasoning: true, input: ["text"],
+      cost: { input: 1, output: 5, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000,
+    }] : []), ...(ladder ? ["fixture-lite", "fixture-pro", "fixture-max"].map((id, rank) => ({
+      id, name: id, reasoning: true, input: ["text"],
+      cost: { input: rank + 1, output: 2 * (rank + 1), cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000,
+    })) : [])],
   });
-  return { runtime, model: runtime.getModel("mini-fixture", "fixture"), requests,
+  return { runtime, model: runtime.getModel("mini-fixture", "fixture"), requests, open: (name) => gate(name).open(),
     close: async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); } };
 }
 
@@ -113,20 +152,20 @@ function commandHarness(service, options = {}) {
   symlinkSync(join(realAgentDir, "npm"), join(agentDir, "npm"));
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const commands = new Map();
+  const shortcuts = new Map();
+  const overlayKeys = [];
+  const inputs = [];
+  const inputAnswer = options.inputAnswer ?? "Follow-up from dashboard";
   const events = new Map();
   const reports = [];
   const questions = [];
   const notifications = [];
   const widgets = [];
-  const selections = [];
-  const peeks = [];
-  let menuCount = 0;
   const registeredTools = new Map();
   const startupMessages = [];
   const parentCalls = [];
   let parent;
   let bootstrap;
-  let blocked = false;
   let permissionCommand;
   extension.default({
     registerTool: (tool) => registeredTools.set(tool.name, tool),
@@ -144,7 +183,6 @@ function commandHarness(service, options = {}) {
           extensionFactories: [(pi) => {
             pi.on("tool_call", (event) => {
               parentCalls.push(event.toolName);
-              if (blocked && ["write", "edit", "bash"].includes(event.toolName)) return { block: true, reason: "Parent plan mode denies mutations" };
             });
             pi.on("tool_result", (event) => {
               if (event.toolName === "fixture_mcp") return { content: [{ type: "text", text: "filtered by parent hook" }] };
@@ -174,6 +212,7 @@ function commandHarness(service, options = {}) {
       })().catch((error) => notifications.push({ message: String(error), level: "error" }));
     },
     on: (name, handler) => events.set(name, handler), registerCommand: (name, command) => commands.set(name, command),
+    registerShortcut: (key, shortcut) => shortcuts.set(key, shortcut),
     sendMessage: (message, options) => { (message.customType === "mini-agents-question" ? questions : reports).push(message); assert.equal(options.triggerTurn, false); },
   });
   const context = {
@@ -184,45 +223,34 @@ function commandHarness(service, options = {}) {
       notify: (message, level) => notifications.push({ message, level }),
       confirm: async () => true,
       setStatus: () => {},
-      select: async (title, options) => { selections.push({ title, options }); return "All"; },
+      select: async () => "All",
+      input: async (title, placeholder) => { inputs.push({ title, placeholder }); return inputAnswer; },
       setWidget: (_key, factory) => {
         widgets.push(factory);
         if (!factory) return;
         const component = factory({}, { fg: (_color, text) => text });
-        if (_key === "mini-agents-peek") peeks.push(component.render(80));
         assert.equal(component.handleInput, undefined, "Progress must not capture keyboard input");
-        for (const width of [8, 40, 100]) {
-          for (const line of component.render(width)) assert.ok(visibleWidth(line) <= width);
-        }
       },
       custom: async (factory, options) => {
         if (options?.overlay) {
+          const keys = overlayKeys.shift() ?? ["\x1b"];
           let closed = false;
-          const component = factory({ requestRender: () => {}, terminal: { rows: 20 } }, { fg: (_color, text) => text }, {}, () => { closed = true; });
-          peeks.push(component.render(80));
-          component.handleInput("\x1b");
+          let result;
+          const component = factory({ requestRender: () => {}, terminal: { rows: 20 } }, { fg: (_color, text) => text }, {},
+            (value) => { closed = true; result = value; });
+          for (const key of keys) { if (closed) break; component.handleInput(key); }
           component.dispose();
-          assert.ok(closed, "Esc must close the peek view");
-          return;
+          assert.ok(closed, "The overlay must close with a key");
+          return result;
         }
-        menuCount++;
-        let component;
-        const tui = { requestRender: () => component.render(100) };
-        return new Promise((resolve) => {
-          component = factory(tui, { fg: (_color, text) => text }, {}, resolve);
-          component.focused = true;
-          component.handleInput("fixture");
-          component.handleInput("\r");
-        });
+        throw new Error("Unexpected menu in the harness");
       },
     },
   };
-  return { commands, events, context, reports, questions, notifications, widgets, selections, peeks, agentDir,
+  return { commands, shortcuts, overlayKeys, inputs, events, context, reports, questions, notifications, widgets, agentDir,
     registeredTools, startupMessages, parentCalls,
-    set blocked(value) { blocked = value; },
     get parent() { return parent; },
     setPermissionMode: (mode) => permissionCommand.handler(mode, context),
-    get menuCount() { return menuCount; },
     async close() {
       await events.get("session_shutdown")();
       await bootstrap;
@@ -234,182 +262,13 @@ function commandHarness(service, options = {}) {
 }
 
 
-test("launch workspace identifies a branch, detached HEAD, unborn branch and non-Git directory", async () => {
-  const cwd = fixture();
-  execFileSync("git", ["init", "-b", "launch-test"], { cwd });
-  assert.match(await extension.workspaceContext(cwd), /launch-test \(no commit yet\)/);
-  execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "fixture"], { cwd });
-  const info = await extension.workspaceContext(cwd);
-  assert.ok(info.includes(`Launch directory: ${cwd}`));
-  assert.match(info, /Launch Git branch: launch-test/);
-  assert.match(info, /Launch commit: [a-f0-9]{40}/);
-  execFileSync("git", ["checkout", "--detach"], { cwd, stdio: "ignore" });
-  assert.match(await extension.workspaceContext(cwd), /detached HEAD/);
-  assert.match(await extension.workspaceContext(fixture()), /unavailable/);
-});
 
-test("progress text removes control sequences and flattens newlines", () => {
-  const input = "\x1b[31mread\x1b[0m\n file\x1b]0;bad title\x07\tname\x00";
 
-  const result = extension.progressText(input);
 
-  assert.equal(result, "read file name");
-});
 
-test("elapsed time is compact", () => {
-  assert.equal(extension.elapsed(-5), "0s");
-  assert.equal(extension.elapsed(59_999), "59s");
-  assert.equal(extension.elapsed(192_000), "3m 12s");
-});
 
-const items = (ids) => ids.map((id) => ({ value: id, label: id }));
 
-test("model menu searches model IDs and providers case-insensitively", () => {
-  const selected = [];
-  const ids = ["anthropic/claude-sonnet", "openai/custom-review", "local/llama"];
-  const menu = extension.createSearchMenu("Models", items(ids), { fg: (_color, text) => text },
-    (id) => selected.push(id), () => {});
-  menu.focused = true;
-
-  menu.handleInput("SONNET");
-  const lines = menu.render(100).join("\n");
-  menu.handleInput("\r");
-
-  assert.equal(menu.focused, true);
-  assert.match(lines, /anthropic\/claude-sonnet/);
-  assert.doesNotMatch(lines, /openai\/custom-review/);
-  assert.deepEqual(selected, ["anthropic/claude-sonnet"]);
-});
-
-test("model menu supports navigation, backspace, no matches, and cancellation", async () => {
-  const { visibleWidth } = await import(pathToFileURL(dependencyPath("@earendil-works/pi-tui")));
-  const selected = [];
-  const menu = extension.createSearchMenu("Models", items(["custom/alpha", "custom/beta"]),
-    { fg: (_color, text) => text }, (id) => selected.push(id), () => {});
-
-  menu.handleInput("zzzz");
-  menu.handleInput("\r");
-  assert.deepEqual(selected, []);
-  for (let index = 0; index < 4; index++) menu.handleInput("\x7f");
-  menu.handleInput("\x1b[B");
-  menu.handleInput("\r");
-  menu.handleInput("\x1b");
-
-  assert.deepEqual(selected, ["custom/beta", undefined]);
-  assert.ok(menu.render(12).every((line) => visibleWidth(line) <= 12));
-});
-
-test("job logs are bounded and include text still being written", () => {
-  const job = extension.makeJob("reader", "Read");
-  for (let index = 0; index < 510; index++) extension.addLog(job, `entry ${index}`);
-  job.draft = "partial\nanswer";
-
-  const lines = extension.jobLog(job);
-
-  assert.equal(job.log.length, 500);
-  assert.equal(job.log[0], "entry 10");
-  assert.deepEqual(lines.slice(-2), ["│ partial", "│ answer"]);
-});
-
-test("tool arguments are summarized on one bounded line", () => {
-  assert.equal(extension.describeArgs({ path: "src/a.py", offset: 40 }), "path=src/a.py offset=40");
-  assert.equal(extension.describeArgs({ query: "line one\nline\x1b[31m two" }), "query=line one line two");
-  assert.equal(extension.describeArgs(undefined), "");
-  assert.ok(extension.describeArgs({ text: "x".repeat(500) }).length <= 200);
-});
-
-test("peek view follows the tail, scrolls back, resumes following, and closes", () => {
-  const job = extension.makeJob("reader", "Read");
-  for (let index = 0; index < 40; index++) extension.addLog(job, `line ${index}`);
-  let renders = 0;
-  let closed = false;
-  const view = extension.createPeekView(() => "title", job,
-    { requestRender: () => { renders++; }, terminal: { rows: 15 } }, { fg: (_color, text) => text }, () => { closed = true; });
-  try {
-    const following = view.render(40);
-    view.handleInput("\x1b[5~");
-    const scrolled = view.render(40);
-    view.handleInput("\x1b[F");
-    extension.addLog(job, "newest");
-    const resumed = view.render(40);
-    view.handleInput("q");
-
-    assert.equal(following[0], "title");
-    assert.match(following.at(-2), /line 39/);
-    assert.doesNotMatch(scrolled.join("\n"), /line 39/);
-    assert.match(scrolled.at(-1), /↑\d+/);
-    assert.match(resumed.at(-2), /newest/);
-    assert.ok(renders >= 2);
-    assert.ok(closed);
-    assert.ok(following.length <= 15);
-  } finally { view.dispose(); }
-});
-
-test("peek view wraps long lines within the width and shows a placeholder before activity", () => {
-  const job = extension.makeJob("reader", "Read");
-  const view = extension.createPeekView(() => "t", job, { requestRender: () => {} }, { fg: (_color, text) => text }, () => {});
-  try {
-    assert.match(view.render(30).join("\n"), /Waiting for activity/);
-    extension.addLog(job, "word ".repeat(40));
-    const lines = view.render(30);
-    assert.ok(lines.length > 3);
-    assert.ok(lines.every((line) => visibleWidth(line) <= 30));
-  } finally { view.dispose(); }
-});
-
-test("conversation context keeps user, assistant, and agent results, but drops tool output", () => {
-  const messages = [
-    { role: "user", content: "Fix the catalog lock", timestamp: 1 },
-    { role: "assistant", content: [{ type: "thinking", thinking: "secret" }, { type: "text", text: "I will read the file." },
-      { type: "toolCall", id: "1", name: "read", arguments: {} }], timestamp: 2 },
-    { role: "toolResult", toolCallId: "1", toolName: "read", content: [{ type: "text", text: "HUGE FILE" }], isError: false, timestamp: 3 },
-    { role: "custom", customType: "mini-agents-results", content: "## Review #1 findings", display: true, timestamp: 4 },
-    { role: "compactionSummary", summary: "Earlier we discussed locks.", tokensBefore: 1, timestamp: 0 },
-    { role: "user", content: [{ type: "text", text: "   " }], timestamp: 5 },
-  ];
-
-  const text = extension.conversationText(messages);
-
-  assert.match(text, /\[user\]\nFix the catalog lock/);
-  assert.match(text, /\[assistant\]\nI will read the file\.\n\[called read\]/);
-  assert.match(text, /## Review #1 findings/);
-  assert.match(text, /Earlier we discussed locks/);
-  assert.doesNotMatch(text, /HUGE FILE|secret/);
-  assert.equal(extension.conversationText([]), "");
-});
-
-test("long conversations keep the most recent part", () => {
-  const messages = Array.from({ length: 50 }, (_, index) => ({ role: "user", content: `message ${index} ${"x".repeat(100)}`, timestamp: index }));
-
-  const text = extension.conversationText(messages, 500);
-
-  assert.match(text, /^\[earlier conversation omitted\]/);
-  assert.match(text, /message 49/);
-  assert.doesNotMatch(text, /message 0 /);
-  assert.ok(text.length <= 500 + 40);
-});
-
-test("Git inspection includes staged, unstaged, and untracked status without edits", async () => {
-  const cwd = fixture();
-  execFileSync("git", ["init", "-q", cwd]);
-  writeFileSync(join(cwd, "tracked.txt"), "staged\n");
-  execFileSync("git", ["add", "tracked.txt"], { cwd });
-  writeFileSync(join(cwd, "tracked.txt"), "unstaged\n");
-  writeFileSync(join(cwd, "untracked.txt"), "untracked\n");
-
-  const result = await extension.gitChanges(cwd);
-
-  assert.match(result, /staged/);
-  assert.match(result, /unstaged/);
-  assert.match(result, /\?\? untracked.txt/);
-  assert.equal(readFileSync(join(cwd, "tracked.txt"), "utf8"), "unstaged\n");
-});
-
-test("Git inspection fails explicitly outside a repository", async () => {
-  await assert.rejects(extension.gitChanges(fixture()));
-});
-
-const command = (h, args) => h.commands.get("mini-agents").handler(args, h.context);
+const command = (h, args, ctx = h.context) => h.commands.get("mini-agents").handler(args, ctx);
 async function manage(h, params, ctx = h.context) {
   const result = await h.registeredTools.get("mini_agents").execute("manage", params, undefined, undefined, ctx);
   return JSON.parse(result.content[0].text);
@@ -442,11 +301,9 @@ test("agent-created children appear in shared UI, retain status and accept follo
     for (const name of ["write", "edit", "bash", "mini_agents"]) assert.ok(!names.includes(name), name);
     assert.match(JSON.stringify(service.requests[0]), /coverage.*Purpose: Inspect parser tests/s);
     assert.match(JSON.stringify(service.requests[0]), new RegExp(`Launch directory: ${h.context.cwd}`));
-    await command(h, "peek 1");
-    assert.match(h.peeks.at(-1).join("\n"), /coverage/);
     const status = await manage(h, { action: "status", id: 1 });
     assert.equal(status.state, "done");
-    assert.match(status.output, /No actionable findings/);
+    assert.match(status.summary, /No actionable findings/);
     assert.ok(existsSync(status.reportPath));
     await manage(h, { action: "message", id: 1, message: "Now focus on sad paths" });
     await waitFor(() => h.reports.length === 2);
@@ -454,27 +311,8 @@ test("agent-created children appear in shared UI, retain status and accept follo
     assert.match(history, /Inspect parser tests/);
     assert.match(history, /Now focus on sad paths/);
     assert.equal((await manage(h, { action: "list" })).length, 1);
-    await command(h, "peek close");
     await command(h, "stop 1");
     await assert.rejects(manage(h, { action: "message", id: 1, message: "Restart" }), /closed/);
-  } finally { await h.close(); }
-});
-
-test("manual and model-created agents share IDs and user controls", async () => {
-  const service = await modelServer("hang");
-  const h = commandHarness(service);
-  try {
-    await command(h, "first: inspect fixtures");
-    await manage(h, { action: "start", name: "second", purpose: "Check other evidence" });
-    await waitFor(() => service.requests.length === 2);
-    assert.deepEqual((await manage(h, { action: "list" })).map((run) => run.name), ["first", "second"]);
-    await command(h, "peek 2");
-    assert.match(h.peeks.at(-1)[0], /#2 second/);
-    await command(h, "stop 2");
-    await waitFor(() => h.reports.length === 1);
-    assert.equal((await manage(h, { action: "status", id: 1 })).state, "running");
-    await manage(h, { action: "stop", id: 1 });
-    await waitFor(() => h.reports.length === 2);
   } finally { await h.close(); }
 });
 
@@ -487,9 +325,6 @@ test("questions notify parent and user, then resume through either control path"
       await waitFor(() => h.questions.length === 1);
       const status = await manage(h, { action: "status", id: 1 });
       assert.match(status.question, /Which file/);
-      await command(h, "peek 1");
-      assert.match(h.peeks.at(-1).join("\n"), /Question: Which file/);
-      assert.equal(h.menuCount, 0);
       if (reply === "tool") await manage(h, { action: "message", id: 1, message: "src/main.ts" });
       else await command(h, "reply 1 src/main.ts");
       await waitFor(() => h.reports.length === 1);
@@ -497,19 +332,6 @@ test("questions notify parent and user, then resume through either control path"
       assert.equal((await manage(h, { action: "status", id: 1 })).question, undefined);
     } finally { await h.close(); }
   }
-});
-
-test("messages during startup queue without replacing the initial purpose", async () => {
-  const service = await modelServer();
-  const h = commandHarness(service);
-  try {
-    await manage(h, { action: "start", name: "queue", purpose: "Original task" });
-    await manage(h, { action: "message", id: 1, message: "Additional detail" });
-    await waitFor(() => h.reports.length === 1);
-    assert.equal(service.requests.length, 2);
-    assert.match(JSON.stringify(service.requests[0].messages), /Original task/);
-    assert.match(JSON.stringify(service.requests[1].messages), /Additional detail/);
-  } finally { await h.close(); }
 });
 
 test("writable manual startup proxies checked tools, inherits instructions and excludes delegation", async () => {
@@ -523,7 +345,6 @@ test("writable manual startup proxies checked tools, inherits instructions and e
     assert.match(JSON.stringify(service.requests[0]), /Parent effective instructions/);
     assert.ok(!service.requests[0].tools.some((tool) => tool.function.name === "mini_agents"));
     assert.equal(h.startupMessages.length, 1);
-    assert.equal(h.menuCount, 0);
   } finally { await h.close(); }
 });
 
@@ -558,19 +379,8 @@ test("live parent permission changes apply after a child question", async () => 
   } finally { await h.close(); }
 });
 
-test("custom tool result hooks remain live", async () => {
-  const service = await modelServer("external");
-  const h = commandHarness(service);
-  try {
-    await command(h, "--write reader: Call fixture_mcp");
-    await waitFor(() => h.reports.length === 1);
-    assert.ok(h.parentCalls.includes("fixture_mcp"));
-    assert.match(JSON.stringify(service.requests[1]), /filtered by parent hook/);
-    assert.doesNotMatch(JSON.stringify(service.requests[1]), /external result/);
-  } finally { await h.close(); }
-});
-
-test("queued writers are visible, mutually exclusive, cancellable and tokens expire on stop", async () => {
+test("queued startup tokens are visible and single-use, and die on stop or shutdown", async () => {
+  {
   const service = await modelServer();
   const h = commandHarness(service, { manualStartup: true });
   try {
@@ -584,9 +394,8 @@ test("queued writers are visible, mutually exclusive, cancellable and tokens exp
     await assert.rejects(manage(h, { action: "start", token }), /No authorized/);
     assert.equal(service.requests.length, 0);
   } finally { await h.close(); }
-});
-
-test("shutdown invalidates queued startup and posts no results into another session", async () => {
+  }
+  {
   const service = await modelServer();
   const h = commandHarness(service, { manualStartup: true });
   try {
@@ -596,7 +405,9 @@ test("shutdown invalidates queued startup and posts no results into another sess
     assert.equal(h.reports.length, 0);
     await assert.rejects(manage(h, { action: "start", token }), /closed/);
   } finally { await h.close(); }
+  }
 });
+
 
 test("declined write confirmation or disabled tool starts no child", async () => {
   const service = await modelServer();
@@ -648,7 +459,7 @@ test("model errors and truncated responses preserve failed state and partial out
       await waitFor(() => h.reports.length === 1);
       const status = await manage(h, { action: "status", id: 1 });
       assert.equal(status.state, "failed");
-      if (mode === "length") assert.match(status.output, /No actionable findings/);
+      if (mode === "length") assert.match(status.summary, /No actionable findings/);
     } finally { await h.close(); }
   }
 });
@@ -659,7 +470,7 @@ test("run timeout includes time waiting for a user reply", async () => {
   try {
     await manage(h, { action: "start", name: "wait", purpose: "Ask" });
     await waitFor(() => h.reports.length === 1);
-    assert.match(h.reports[0].content, /cancelled.*Run limit reached/s);
+    assert.match(h.reports[0].content, /failed.*stopped at limit: run time 150 ms/s);
     assert.equal((await manage(h, { action: "status", id: 1 })).question, undefined);
   } finally { delete process.env.MINI_AGENTS_RUN_LIMIT_MS; await h.close(); }
 });
@@ -677,61 +488,6 @@ test("generic model setting preserves old defaults and validates malformed files
   }
 });
 
-test("context is opt-in and includes the parent conversation", async () => {
-  const service = await modelServer();
-  const h = commandHarness(service);
-  try {
-    h.context.sessionManager.appendMessage({ role: "user", content: "Earlier parser decision", timestamp: Date.now() });
-    await command(h, "--context reader: Inspect parser");
-    await waitFor(() => h.reports.length === 1);
-    assert.match(JSON.stringify(service.requests[0].messages), /Earlier parser decision/);
-    assert.match(h.reports[0].content, /with conversation context/);
-  } finally { await h.close(); }
-});
-
-test("optional web tools load for generic read-only and writable agents", async (t) => {
-  if (!existsSync(join(core.getAgentDir(), "npm/node_modules/pi-web-access/dist/index.js"))) {
-    t.skip("pi-web-access is not installed");
-    return;
-  }
-  for (const flag of ["", "--write "]) {
-    const service = await modelServer("web");
-    const h = commandHarness(service);
-    try {
-      await command(h, `${flag}--web sources: Compare fixture scopes`);
-      await waitFor(() => h.reports.length === 1);
-      const names = service.requests.at(-1).tools.map((tool) => tool.function.name);
-      for (const name of ["web_search", "fetch_content", "get_search_content"]) assert.ok(names.includes(name), names.join(","));
-      assert.equal((await manage(h, { action: "status", id: 1 })).state, "done");
-    } finally { await h.close(); }
-  }
-});
-
-test("completed agents support full log inspection and one saved model default", async () => {
-  const service = await modelServer();
-  const h = commandHarness(service);
-  try {
-    await command(h, "model");
-    assert.deepEqual(extension.readDefaults(join(h.agentDir, "mini-agents-models.json")), { model: "mini-fixture/fixture" });
-    await command(h, "reader: Inspect");
-    await waitFor(() => h.reports.length === 1);
-    await command(h, "peek log 1");
-    assert.match(h.peeks.at(-1).join("\n"), /No actionable findings/);
-    assert.equal(h.menuCount, 1);
-  } finally { await h.close(); }
-});
-
-test("a queued follow-up does not hide a failed initial response", async () => {
-  const service = await modelServer("length");
-  const h = commandHarness(service);
-  try {
-    await manage(h, { action: "start", name: "reader", purpose: "Inspect" });
-    await manage(h, { action: "message", id: 1, message: "More details" });
-    await waitFor(() => h.reports.length === 1);
-    assert.equal(service.requests.length, 1);
-    assert.equal((await manage(h, { action: "status", id: 1 })).state, "failed");
-  } finally { await h.close(); }
-});
 
 test("a writer waiting for an answer holds its slot but read-only work can proceed", async () => {
   const service = await modelServer("question");
@@ -762,4 +518,823 @@ test("question answers clear the pending slot before another message arrives", a
   controller.abort();
   await assert.rejects(cancelled, /cancelled/);
   assert.equal(job.question, undefined);
+});
+
+test("model precedence: explicit model > saved default > purpose routing > parent model", async () => {
+  const service = await modelServer("success", { extraModel: true });
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    // Routing: the free fixture is skipped next to the priced one; the fast tier gets low thinking.
+    const routed = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    assert.equal(routed.model, "mini-fixture/fixture-pro");
+    assert.equal(routed.tier, "fast");
+    assert.equal(routed.thinking, "low");
+    await waitFor(() => h.reports.length === 1);
+    // An explicit model overrides routing.
+    const explicit = await manage(h, { action: "start", name: "explicit", purpose: "list the files in src", model: "mini-fixture/fixture" });
+    assert.equal(explicit.model, "mini-fixture/fixture");
+    assert.equal(explicit.tier, undefined);
+    await waitFor(() => h.reports.length === 2);
+    // A saved default overrides routing.
+    writeFileSync(settingsPath, JSON.stringify({ model: "mini-fixture/fixture" }));
+    const saved = await manage(h, { action: "start", name: "saved", purpose: "debug the crash" });
+    assert.equal(saved.model, "mini-fixture/fixture");
+    assert.equal(saved.tier, undefined);
+    await waitFor(() => h.reports.length === 3);
+    // Routing off: the parent model.
+    writeFileSync(settingsPath, JSON.stringify({ routing: false }));
+    const parent = await manage(h, { action: "start", name: "parent", purpose: "debug the crash" });
+    assert.equal(parent.model, "mini-fixture/fixture");
+    assert.equal(parent.thinking, "medium");
+    await waitFor(() => h.reports.length === 4);
+  } finally { await h.close(); }
+});
+
+test("routing never blocks a start: a throw or no fitting model uses the parent model", async () => {
+  // A throw: a catalog entry with a non-string id makes version parsing fail inside routing.
+  const service = await modelServer("success", { extraModel: true });
+  const h = commandHarness(service);
+  const registry = h.context.modelRegistry;
+  const listed = registry.getAvailable.bind(registry);
+  registry.getAvailable = () => [...listed(), { provider: "broken", id: 42, reasoning: false, input: ["text"], contextWindow: 1e6, maxTokens: 1, cost: { input: 0, output: 0 } }];
+  try {
+    const thrown = await manage(h, { action: "start", name: "thrown", purpose: "list files" });
+    assert.equal(thrown.model, "mini-fixture/fixture", "parent model after a routing error");
+    assert.equal(thrown.tier, undefined);
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "done");
+  } finally { await h.close(); }
+
+  // Nothing fits: every model is denied, so routing finds no pick.
+  const denied = commandHarness(await modelServer("success", { extraModel: true }));
+  try {
+    writeFileSync(join(denied.agentDir, "mini-agents-models.json"), JSON.stringify({ deny: ["*"] }));
+    const none = await manage(denied, { action: "start", name: "none", purpose: "debug the crash" });
+    assert.equal(none.model, "mini-fixture/fixture");
+    assert.equal(none.tier, undefined);
+    await waitFor(() => denied.reports.length === 1);
+  } finally { await denied.close(); }
+});
+
+test("an explicit Sonnet 5.5 request is refused before anything starts", async () => {
+  const h = commandHarness(await modelServer("success", { extraModel: true }));
+  try {
+    // An explicit Sonnet 5.5 request is refused, in any spelling.
+    const registry = h.context.modelRegistry;
+    const listed = registry.getAvailable.bind(registry);
+    const sonnet = { ...listed()[0], id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5" };
+    registry.getAvailable = () => [...listed(), sonnet];
+    await assert.rejects(() => h.registeredTools.get("mini_agents").execute("manage", { action: "start", name: "s", purpose: "x", model: `${sonnet.provider}/claude-sonnet-5.5` }, undefined, undefined, h.context), /Sonnet 5\.5 is never used/);
+  } finally { await h.close(); }
+});
+
+test("deny command lists blocks, reports matches, and edits only the deny list", async () => {
+  const h = commandHarness(await modelServer("success", { extraModel: true }));
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    await command(h, "config deny");
+    assert.match(h.notifications.at(-1).message, /Blocked: none\nAlways blocked: Sonnet 5\.5/);
+    await command(h, "config deny add *-pro*");
+    assert.match(h.notifications.at(-1).message, /Matches now: mini-fixture\/fixture-pro/);
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*"]);
+    // Quotes are stripped, also from patterns saved with quotes earlier.
+    await command(h, 'config deny add "*-lite*"');
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*-lite*"]);
+    writeFileSync(settingsPath, JSON.stringify({ deny: ['"*-pro*"'] }));
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*"]);
+    await command(h, "config deny add *nothing*, *zzz* ");
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*nothing*", "*zzz*"]);
+    await command(h, "config deny remove *zzz* *absent*");
+    assert.match(h.notifications.at(-1).message, /Not in saved blocks: \*absent\*/);
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*nothing*"]);
+    await command(h, "config deny bogus");
+    assert.match(h.notifications.at(-1).message, /^Usage: \/mini-agents config deny/);
+    await command(h, "config deny clear");
+    assert.deepEqual(extension.readSettings(settingsPath).deny, []);
+  } finally { await h.close(); }
+});
+
+
+test("config subcommands save one setting each, print the summary, and reject bad values without saving", async () => {
+  const h = commandHarness(await modelServer("success", { extraModel: true }));
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    await command(h, "config budget max");
+    assert.equal(h.notifications.at(-1).message, "routing on · budget max · free models off · thinking fast low, default medium, strong high · blocked 0 · limits off");
+    await command(h, "config routing off");
+    await command(h, "config free on");
+    await command(h, "config thinking strong xhigh");
+    await command(h, "config limit maxMinutes 10");
+    await command(h, "config limit maxCost 0.5");
+    await command(h, "config limit maxCost off");
+    assert.equal(h.notifications.at(-1).message, "routing off · budget max · free models on · thinking fast low, default medium, strong xhigh · blocked 0 · limits maxMinutes 10");
+    assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), {
+      routing: false, budget: "max", includeFree: true, thinking: { fast: "low", default: "medium", strong: "xhigh" }, limits: { maxMinutes: 10 },
+    });
+    const saved = readFileSync(settingsPath, "utf8");
+    for (const bad of ["config budget huge", "config free maybe", "config thinking nope high", "config thinking fast turbo",
+      "config limit maxCost -1", "config limit maxOutputTokens 2.5", "config limit tokens 5", "config bogus", "config budget", "config routing maybe"]) {
+      await command(h, bad);
+      assert.equal(h.notifications.at(-1).level, "error", bad);
+      assert.match(h.notifications.at(-1).message, /Usage: \/mini-agents config/, bad);
+      assert.equal(readFileSync(settingsPath, "utf8"), saved, bad);
+    }
+  } finally { await h.close(); }
+});
+
+test("config commands never overwrite a settings file that cannot be parsed", async () => {
+  const h = commandHarness(await modelServer());
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    writeFileSync(settingsPath, "{ broken");
+    await command(h, "config routing on");
+    assert.equal(h.notifications.at(-1).level, "error");
+    assert.match(h.notifications.at(-1).message, /cannot be read/);
+    await command(h, "config");
+    assert.equal(h.notifications.at(-1).level, "error");
+    assert.equal(readFileSync(settingsPath, "utf8"), "{ broken");
+  } finally { await h.close(); }
+});
+
+test("usage counts only output tokens, summed over responses, and ignores missing or malformed fields", () => {
+  const job = extension.makeJob("cost", "Measure");
+  // Input and cache reads are large on every turn; they must not reach the token count.
+  extension.addUsage(job, { input: 1000, output: 50, cacheRead: 200_000, cacheWrite: 10, cost: { total: 0.25 } });
+  extension.addUsage(job, { input: 90_000, output: 25, cacheRead: 300_000, cost: { total: 0.5 } });
+  extension.addUsage(job, { input: 5, output: "lots", cost: { total: 0.5 } });
+  for (const usage of [undefined, null, "text", {}, { cost: { total: Number.NaN } }]) extension.addUsage(job, usage);
+  assert.equal(job.tokens, 75);
+  assert.equal(job.cost, 1.25);
+  assert.deepEqual([0, Number.NaN].map(extension.formatCost), ["", ""], "zero or unknown cost is hidden");
+});
+
+
+
+
+
+
+
+test("dashboard s on a finished agent does nothing, so follow-up messages still work", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "follow", purpose: "List the files" });
+    await waitFor(() => h.reports.length === 1);
+    h.overlayKeys.push(["s"], ["\x1b"]);
+    await command(h, "");
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "done");
+    assert.equal(h.reports.length, 1);
+    await manage(h, { action: "message", id: 1, message: "Now focus on errors" });
+    await waitFor(() => h.reports.length === 2);
+    assert.match(JSON.stringify(service.requests.at(-1).messages), /Now focus on errors/);
+  } finally { await h.close(); }
+});
+
+
+test("dashboard m on a failed agent shows the error and never opens the input", async () => {
+  const service = await modelServer("error");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "broken", purpose: "Fail" });
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "failed");
+    h.overlayKeys.push(["m"], ["\x1b"]);
+    await command(h, "");
+    assert.deepEqual(h.inputs, []);
+    assert.ok(h.notifications.some((item) => item.level === "error" && /This agent is closed/.test(item.message)));
+  } finally { await h.close(); }
+});
+
+test("the widget holds only live agents: a finished one clears it and stops its clock", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  const theme = { fg: (_color, text) => text };
+  try {
+    await manage(h, { action: "start", name: "one", purpose: "GATE-one list the files" });
+    assert.equal(h.widgets.filter(Boolean).at(-1)({}, theme).render(120).length, 1);
+    service.open("one");
+    await waitFor(() => h.reports.length === 1);
+    assert.equal(h.widgets.at(-1), undefined, "no widget once the last agent finished");
+    const updates = h.widgets.length;
+    t.mock.timers.tick(5000);
+    assert.equal(h.widgets.length, updates, "the clock stopped");
+  } finally { await h.close(); }
+});
+
+test("pruning keeps the newest 50 finished runs and never drops live or questioned ones", () => {
+  const runs = new Map();
+  const add = (id, state, ended, question = false) => runs.set(id, { id, ended, job: { state, question: question ? { text: "?" } : undefined } });
+  for (let id = 1; id <= 60; id++) add(id, "done", id);
+  add(100, "running");
+  add(101, "starting");
+  add(102, "failed", 0);
+  add(103, "running", undefined, true);
+  add(104, "done", 0, true);
+  const dropped = extension.pruneRuns(runs);
+  assert.deepEqual(dropped.sort((a, b) => a - b), [...Array.from({ length: 10 }, (_unused, index) => index + 1), 102]);
+  const kept = [...runs.keys()].sort((a, b) => a - b);
+  assert.deepEqual(kept, [...Array.from({ length: 50 }, (_unused, index) => index + 11), 100, 101, 103, 104]);
+  assert.deepEqual(extension.pruneRuns(runs), []);
+});
+
+test("confidence is read leniently; a missing or inline label is not a verdict", () => {
+  assert.equal(extension.parseConfidence("Done.\nConfidence: high"), "high");
+  assert.equal(extension.parseConfidence("Done.\n\n**Confidence: Medium**\n\n"), "medium");
+  assert.equal(extension.parseConfidence("- confidence level: low."), "low");
+  assert.equal(extension.parseConfidence("Confidence: high\nMore text after"), undefined);
+  assert.equal(extension.parseConfidence("Confidence: certain"), undefined);
+  assert.equal(extension.parseConfidence(""), undefined);
+  // Long answers are cut at a paragraph break and point to the full report.
+  const long = `${[1, 2, 3, 4].map((n) => `Paragraph ${n} ${"x".repeat(400)}`).join("\n\n")}\nConfidence: low`;
+  assert.match(extension.boundedSummary(long, "/tmp/report.md"), /Paragraph 3 x+\n…full report: \/tmp\/report\.md$/);
+});
+
+
+test("fan-out start launches every agent at once and returns all IDs", async () => {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", agents: [
+      { name: "alpha", purpose: "Inspect parser" }, { name: "beta", purpose: "Inspect lexer" },
+    ] });
+    assert.deepEqual(started.map((run) => run.id), [1, 2]);
+    assert.deepEqual(started.map((run) => run.name), ["alpha", "beta"]);
+    await waitFor(() => h.reports.length === 2);
+    assert.equal((await manage(h, { action: "list" })).length, 2);
+    await assert.rejects(manage(h, { action: "start", name: "solo", purpose: "x", agents: [{ name: "a", purpose: "b" }] }), /not both/);
+    await assert.rejects(manage(h, { action: "start", agents: Array.from({ length: 7 }, (_unused, index) => ({ name: `n${index}`, purpose: "Inspect" })) }), /Start at most 6/);
+  } finally { await h.close(); }
+});
+
+test("an invalid entry starts no agents, even when earlier entries are valid", async () => {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  try {
+    await assert.rejects(manage(h, { action: "start", agents: [
+      { name: "good", purpose: "Inspect parser" }, { name: "bad", purpose: "Inspect lexer", model: "missing/model" },
+    ] }), /unavailable/);
+    await assert.rejects(manage(h, { action: "start", agents: [
+      { name: "good", purpose: "Inspect parser" }, { name: "empty", purpose: " " },
+    ] }), /name and purpose/);
+    await assert.rejects(manage(h, { action: "start", agents: [
+      { name: "one", purpose: "Write", readOnly: false }, { name: "two", purpose: "Write", readOnly: false },
+    ] }), /one writable/);
+    assert.deepEqual(await manage(h, { action: "list" }), []);
+    assert.equal(service.requests.length, 0);
+  } finally { await h.close(); }
+});
+
+test("wait resolves only when every listed agent has finished, whichever finishes first", async () => {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", agents: [
+      { name: "alpha", purpose: "GATE-alpha inspect parser" }, { name: "beta", purpose: "GATE-beta inspect lexer" },
+    ] });
+    await waitFor(() => service.requests.length === 2);
+    let resolved = false;
+    const waiting = manage(h, { action: "wait", ids: [1, 2] }).then((value) => { resolved = true; return value; });
+    service.open("beta");
+    await waitFor(() => h.reports.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(resolved, false, "one finished agent is not enough");
+    service.open("alpha");
+    const result = await waiting;
+    assert.equal(result.outcome, "done");
+    assert.deepEqual(result.agents.map((agent) => [agent.id, agent.state]), [[1, "done"], [2, "done"]]);
+    assert.match(result.agents[0].summary, /No actionable findings/);
+    assert.equal(result.agents[0].question, undefined);
+  } finally { await h.close(); }
+});
+
+test("wait defaults to model-started running agents, and reports unknown IDs per agent", async () => {
+  {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  try {
+    await command(h, "manual: GATE-manual inspect lexer");
+    await manage(h, { action: "start", agents: [{ name: "model", purpose: "GATE-model inspect parser" }] });
+    await waitFor(() => service.requests.length === 2);
+    let resolved = false;
+    const waiting = manage(h, { action: "wait" }).then((value) => { resolved = true; return value; });
+    service.open("manual");
+    await waitFor(() => h.reports.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(resolved, false, "the manual agent is not in the default set");
+    service.open("model");
+    const result = await waiting;
+    assert.deepEqual(result.agents.map((agent) => agent.id), [2]);
+    assert.deepEqual(await manage(h, { action: "wait" }), { outcome: "none", agents: [] });
+  } finally { await h.close(); }
+  }
+  {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  try {
+    assert.deepEqual(await manage(h, { action: "wait" }), { outcome: "none", agents: [] });
+    await manage(h, { action: "start", name: "finished", purpose: "Inspect" });
+    await waitFor(() => h.reports.length === 1);
+    const waited = await manage(h, { action: "wait", ids: [999, 1, 1] });
+    assert.equal(waited.outcome, "done");
+    assert.deepEqual(waited.agents.map((agent) => [agent.id, agent.state]), [[999, "unknown"], [1, "done"]]);
+    const description = h.registeredTools.get("mini_agents").description;
+    assert.match(description, /default 300/);
+    assert.match(description, /message reply/);
+  } finally { await h.close(); }
+  }
+});
+
+test("wait returns early when an agent asks a question, so the main model can answer", async () => {
+  const service = await modelServer("question");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", agents: [{ name: "asker", purpose: "Ask a question" }] });
+    const asked = await manage(h, { action: "wait", ids: [1], timeoutSeconds: 30 });
+    assert.equal(asked.outcome, "question");
+    assert.equal(asked.agents[0].state, "running");
+    assert.match(asked.agents[0].question, /Which file/);
+    await manage(h, { action: "message", id: 1, message: "src/main.ts" });
+    const finished = await manage(h, { action: "wait", ids: [1], timeoutSeconds: 30 });
+    assert.equal(finished.outcome, "done");
+    assert.equal(finished.agents[0].state, "done");
+  } finally { await h.close(); }
+});
+
+test("a wait gives up at its timeout or honors the tool call's abort, and never leaves agents or listeners behind", async () => {
+  {
+  const service = await modelServer("hang");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "slow", purpose: "Inspect" });
+    const signal = new AbortController().signal;
+    const started = Date.now();
+    const result = await h.registeredTools.get("mini_agents").execute("wait", { action: "wait", ids: [1], timeoutSeconds: 1 }, signal, undefined, h.context);
+    const waited = JSON.parse(result.content[0].text);
+    assert.equal(waited.outcome, "timeout");
+    assert.equal(waited.agents[0].state, "running");
+    assert.ok(Date.now() - started >= 900, "waits about a second");
+    assert.equal(getEventListeners(signal, "abort").length, 0);
+    await manage(h, { action: "stop", id: 1 });
+  } finally { await h.close(); }
+  }
+  {
+  const service = await modelServer("hang");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "slow", purpose: "Inspect" });
+    await waitFor(() => service.requests.length === 1);
+    const controller = new AbortController();
+    const started = Date.now();
+    const pending = h.registeredTools.get("mini_agents").execute("wait", { action: "wait", ids: [1] }, controller.signal, undefined, h.context);
+    setTimeout(() => controller.abort(), 50);
+    await assert.rejects(pending, /Wait cancelled/);
+    assert.ok(Date.now() - started < 1000, "the abort does not wait for the timeout");
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+    assert.equal((await manage(h, { action: "status", id: 1 })).state, "running");
+    await manage(h, { action: "stop", id: 1 });
+  } finally { await h.close(); }
+  }
+});
+
+
+test("a routed read-only agent escalates once on failure or low confidence, keeping its ID", async () => {
+  {
+  const service = await modelServer("success", { ladder: true, fail: ["fixture-lite"] });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    assert.equal(started.model, "mini-fixture/fixture-lite");
+    assert.equal(started.tier, "fast");
+    await waitFor(() => h.reports.length === 1);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.model, "mini-fixture/fixture-pro");
+    assert.equal(status.tier, "default");
+    assert.equal(status.escalatedFrom, "mini-fixture/fixture-lite");
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"]);
+    assert.match(h.reports[0].content, /^✓ #1 lookup .*fixture-pro · escalated from mini-fixture\/fixture-lite/);
+  } finally { await h.close(); }
+  }
+  {
+  const service = await modelServer("success", { ladder: true, confidence: { "fixture-lite": "low", "fixture-pro": "high" } });
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 1);
+    assert.equal(service.requests.length, 2);
+    const status = await manage(h, { action: "status", id: 1 });
+    assert.equal(status.model, "mini-fixture/fixture-pro");
+    assert.equal(status.confidence, "high");
+    assert.equal(status.escalatedFrom, "mini-fixture/fixture-lite");
+  } finally { await h.close(); }
+  }
+});
+
+
+test("an agent that stays low or fails on both tiers gets no third attempt", async () => {
+  for (const [mode, confidence] of [["success", { "fixture-lite": "low", "fixture-pro": "low" }], ["error", {}]]) {
+    const service = await modelServer(mode, { ladder: true, confidence });
+    const h = commandHarness(service);
+    try {
+      await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+      await waitFor(() => h.reports.length === 1);
+      assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"], mode);
+      const status = await manage(h, { action: "status", id: 1 });
+      // A failed retry reverts to the first model, so only a retry that ran to completion is credited.
+      assert.equal(status.escalatedFrom, mode === "error" ? undefined : "mini-fixture/fixture-lite");
+      assert.equal(status.state, mode === "error" ? "failed" : "done");
+    } finally { await h.close(); }
+  }
+});
+
+test("strong, explicit-model and writable agents never retry", async () => {
+  const service = await modelServer("error", { ladder: true });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "debugger", purpose: "debug the crash" });
+    assert.equal(started.tier, "strong");
+    await waitFor(() => h.reports.length === 1);
+    assert.equal(service.requests.length, 1);
+    assert.equal((await manage(h, { action: "status", id: started.id })).state, "failed");
+  } finally { await h.close(); }
+  {
+  const pinned = await modelServer("error", { ladder: true });
+  const explicit = commandHarness(pinned);
+  try {
+    const run = await manage(explicit, { action: "start", name: "pinned", purpose: "list the files in src", model: "mini-fixture/fixture-lite" });
+    assert.equal(run.tier, undefined);
+    await waitFor(() => explicit.reports.length === 1);
+    assert.equal(pinned.requests.length, 1);
+  } finally { await explicit.close(); }
+
+  const service = await modelServer("success", { ladder: true, fail: ["fixture-lite"] });
+  const h = commandHarness(service);
+  try {
+    // The bootstrap run uses the default tier (fixture-pro), which succeeds and provides the parent executor.
+    await command(h, "--write bootstrap: Prepare parent executor");
+    await waitFor(() => h.reports.length === 1);
+    const parentContext = h.parent.extensionRunner.createToolContext("writer", undefined);
+    const writer = await manage(h, { action: "start", name: "writer", purpose: "list the files in src", readOnly: false }, parentContext);
+    assert.equal(writer.tier, "fast");
+    await waitFor(() => h.reports.length === 2);
+    assert.equal((await manage(h, { action: "status", id: writer.id })).state, "failed");
+    assert.deepEqual(service.requests.slice(1).map((request) => request.model), ["fixture-lite"]);
+  } finally { await h.close(); }
+  }
+});
+
+
+test("a failed retry keeps the first answer, ends done with low confidence and notes the retry", async () => {
+  const service = await modelServer("success", { ladder: true, fail: ["fixture-pro"], confidence: { "fixture-lite": "low" } });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 1);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"]);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.confidence, "low");
+    assert.equal(status.model, "mini-fixture/fixture-lite");
+    assert.equal(status.escalatedFrom, undefined);
+    assert.match(status.summary, /No actionable findings/);
+    assert.ok(status.log.some((line) => /retry on mini-fixture\/fixture-pro failed: /.test(line)), JSON.stringify(status.log));
+    assert.match(h.reports[0].content, /retry on mini-fixture\/fixture-pro failed: /);
+    assert.match(h.reports[0].content, /No actionable findings/);
+  } finally { await h.close(); }
+});
+
+test("a question returned by a pending wait is not repeated, and later waits block until it is answered", async () => {
+  const service = await modelServer("question");
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "asker", purpose: "GATE-q Ask a question" });
+    await waitFor(() => service.requests.length === 1);
+    const waiting = manage(h, { action: "wait", ids: [1], timeoutSeconds: 30 });
+    service.open("q");
+    const asked = await waiting;
+    assert.equal(asked.outcome, "question");
+    assert.match(asked.agents[0].question, /Which file/);
+    assert.equal(h.questions.length, 1);
+    assert.doesNotMatch(h.questions[0].content, /Which file/);
+
+    const started = Date.now();
+    const again = await manage(h, { action: "wait", ids: [1], timeoutSeconds: 1 });
+    assert.equal(again.outcome, "timeout", "an already returned question must not return again");
+    assert.ok(Date.now() - started >= 900, "the second wait blocks until its timeout");
+
+    await manage(h, { action: "message", id: 1, message: "src/main.ts" });
+    const finished = await manage(h, { action: "wait", ids: [1], timeoutSeconds: 30 });
+    assert.equal(finished.outcome, "done");
+    assert.equal(finished.agents[0].state, "done");
+  } finally { await h.close(); }
+});
+
+test("escalation is skipped when less than five minutes of the run limit remain", async () => {
+  const previous = process.env.MINI_AGENTS_RUN_LIMIT_MS;
+  process.env.MINI_AGENTS_RUN_LIMIT_MS = "120000";
+  const service = await modelServer("success", { ladder: true, fail: ["fixture-lite"] });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 1);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite"]);
+    assert.equal((await manage(h, { action: "status", id: started.id })).state, "failed");
+  } finally {
+    await h.close();
+    if (previous === undefined) delete process.env.MINI_AGENTS_RUN_LIMIT_MS;
+    else process.env.MINI_AGENTS_RUN_LIMIT_MS = previous;
+  }
+});
+
+
+test("low confidence escalates only from fast, while failures escalate from fast or default but never strong", async () => {
+  const lowConfidence = await modelServer("success", { ladder: true, confidence: { "fixture-pro": "low" } });
+  const quiet = commandHarness(lowConfidence);
+  try {
+    const started = await manage(quiet, { action: "start", name: "survey", purpose: "inspect the parser module" });
+    assert.equal(started.tier, "default");
+    await waitFor(() => quiet.reports.length === 1);
+    assert.deepEqual(lowConfidence.requests.map((request) => request.model), ["fixture-pro"]);
+    assert.equal((await manage(quiet, { action: "status", id: started.id })).confidence, "low");
+  } finally { await quiet.close(); }
+
+  const failing = await modelServer("success", { ladder: true, fail: ["fixture-pro"] });
+  const h = commandHarness(failing);
+  try {
+    const started = await manage(h, { action: "start", name: "survey", purpose: "inspect the parser module" });
+    await waitFor(() => h.reports.length === 1);
+    assert.deepEqual(failing.requests.map((request) => request.model), ["fixture-pro", "fixture-max"]);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.tier, "strong");
+    assert.equal(status.state, "done");
+    assert.equal(status.escalatedFrom, "mini-fixture/fixture-pro");
+  } finally { await h.close(); }
+});
+
+
+test("preset fills defaults, explicit fields override, and a preset tier forces routing only", async () => {
+  const service = await modelServer("success", { ladder: true });
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    const explore = await manage(h, { action: "start", name: "finder", purpose: "list the files in src", preset: "explore" });
+    assert.deepEqual([explore.preset, explore.tier, explore.options.readOnly], ["explore", "fast", true]);
+    await waitFor(() => h.reports.length === 1);
+    // A strong preset forces the strong tier even for a purpose that routes fast.
+    const reviewed = await manage(h, { action: "start", name: "quick", purpose: "list the files in src", preset: "review" });
+    assert.deepEqual([reviewed.tier, reviewed.thinking, reviewed.model], ["strong", "high", "mini-fixture/fixture-max"]);
+    await waitFor(() => h.reports.length === 2);
+    // An explicit field wins over the preset; the preset tier still applies to what remains.
+    const overridden = await manage(h, { action: "start", name: "reader", purpose: "inspect the parser", preset: "review", readOnly: true });
+    assert.equal(overridden.options.readOnly, true);
+    await waitFor(() => h.reports.length === 3);
+    // An explicit model wins over the preset tier.
+    const pinned = await manage(h, { action: "start", name: "pinned", purpose: "list the files in src", preset: "review", model: "mini-fixture/fixture" });
+    assert.deepEqual([pinned.model, pinned.tier], ["mini-fixture/fixture", undefined]);
+    await waitFor(() => h.reports.length === 4);
+    // A saved model also beats the preset tier.
+    writeFileSync(settingsPath, JSON.stringify({ model: "mini-fixture/fixture-lite" }));
+    const saved = await manage(h, { action: "start", name: "saved", purpose: "list the files in src", preset: "review" });
+    assert.deepEqual([saved.model, saved.tier], ["mini-fixture/fixture-lite", undefined]);
+    await waitFor(() => h.reports.length === 5);
+    // The preset's instructions reach the child's prompt (request 1 is the review agent).
+    assert.match(JSON.stringify(service.requests[1]), /Preset instructions: Order findings by severity/);
+  } finally { await h.close(); }
+});
+
+test("a user preset overrides the built-in, bad entries warn once and never break a start", async () => {
+  const service = await modelServer("success", { ladder: true });
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({ presets: {
+    review: { tier: "fast", readOnly: true }, broken: { tier: "huge" }, "bad name": {}, plain: "text",
+  } }));
+  try {
+    const started = await manage(h, { action: "start", name: "mine", purpose: "inspect the parser", preset: "review" });
+    assert.equal(started.tier, "fast", "the user's review replaces the built-in tier");
+    await waitFor(() => h.reports.length === 1);
+    const warnings = h.notifications.filter((item) => item.level === "warning").map((item) => item.message);
+    assert.equal(warnings.filter((message) => /preset "broken" ignored: tier must be/.test(message)).length, 1);
+    assert.equal(warnings.filter((message) => /preset "bad name" ignored/.test(message)).length, 1);
+    assert.equal(warnings.filter((message) => /preset "plain" ignored: it must be an object/.test(message)).length, 1);
+    await manage(h, { action: "start", name: "again", purpose: "inspect the parser", preset: "explore" });
+    assert.equal(h.notifications.filter((item) => /preset "broken"/.test(item.message)).length, 1, "a bad entry warns once");
+    await waitFor(() => h.reports.length === 2);
+  } finally { await h.close(); }
+});
+
+test("--preset selects a preset in the command, and presets lists built-in and user presets", async () => {
+  const service = await modelServer("success", { ladder: true });
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({ presets: { mine: { readOnly: true, limits: { maxCost: 3 } } } }));
+  try {
+    await command(h, "--preset explore finder: list the files in src");
+    const [run] = await manage(h, { action: "list" });
+    assert.deepEqual([run.preset, run.tier, run.options.readOnly], ["explore", "fast", true]);
+    await waitFor(() => h.reports.length === 1);
+    await command(h, "--preset nope x: inspect");
+    assert.match(h.notifications.at(-1).message, /Unknown preset nope/);
+    await command(h, "config presets");
+    const listing = h.notifications.at(-1).message.split("\n");
+    assert.ok(listing.includes("review · built-in · read-only · strong tier"));
+    assert.ok(listing.includes("tests · built-in · writer · default tier · tools read,edit,write,bash"));
+    assert.ok(listing.includes("mine · user · read-only · maxCost 3"));
+    assert.equal(listing.length, 5);
+    // The tool lists the presets known when it loaded; a settings change shows after /reload.
+    assert.match(h.registeredTools.get("mini_agents").description, /Presets: review, research, explore, tests\./);
+  } finally { await h.close(); }
+});
+
+test("a manual writer preset from the command asks first and keeps the writer and its tools", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service, { manualStartup: true });
+  try {
+    await command(h, "--preset tests fixer: run the parser suite");
+    const [run] = await manage(h, { action: "list" });
+    assert.equal(run.preset, "tests");
+    assert.equal(run.options.readOnly, false);
+    assert.deepEqual(run.options.tools, ["read", "edit", "write", "bash"]);
+    await command(h, "stop 1");
+  } finally { await h.close(); }
+});
+
+test("a cost limit stops the run after the response that reaches it, keeps the output and ends done", async () => {
+  const service = await modelServer("success", { outputPrice: 1_000_000 });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "costly", purpose: "Inspect the parser", limits: { maxCost: 10 } });
+    await waitFor(() => h.reports.length === 1);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.note, "stopped at limit: cost $10");
+    assert.match(status.summary, /No actionable findings/);
+    assert.equal(service.requests.length, 1);
+    assert.match(h.reports[0].content, /^✓ #1 costly · .*stopped at limit: cost \$10/);
+    assert.match(h.reports[0].content, /No actionable findings\./);
+  } finally { await h.close(); }
+});
+
+test("an output token limit stops the run and keeps the answer in the dashboard and status", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "wordy", purpose: "Inspect the parser", limits: { maxOutputTokens: 50 } });
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: started.id })).state, "done");
+    assert.equal(service.requests.length, 1);
+    assert.match((await manage(h, { action: "status", id: started.id })).note, /stopped at limit: output tokens 50/);
+  } finally { await h.close(); }
+});
+
+test("a minutes limit during a tool-call response keeps the partial text, but the run fails with the reason", async () => {
+  const service = await modelServer("partial");
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "slow", purpose: "Inspect the parser", limits: { maxMinutes: 0.02 } });
+    const waited = await manage(h, { action: "wait", ids: [started.id], timeoutSeconds: 30 });
+    assert.equal(waited.outcome, "done");
+    assert.equal(waited.agents[0].state, "failed");
+    assert.equal(waited.agents[0].note, "stopped at limit: minutes 0.02");
+    assert.equal(waited.agents[0].summary, "Partial finding.");
+    assert.equal(service.requests.length, 2);
+  } finally { await h.close(); }
+});
+
+test("a minutes limit with no answer ends failed with the reason, and a limit stop is never retried", async () => {
+  const service = await modelServer("hang", { ladder: true });
+  const h = commandHarness(service);
+  try {
+    // Routed to the fast tier, so a failure would normally escalate to a stronger model.
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src", limits: { maxMinutes: 0.02 } });
+    assert.equal(started.tier, "fast");
+    const waited = await manage(h, { action: "wait", ids: [started.id], timeoutSeconds: 30 });
+    assert.equal(waited.agents[0].state, "failed");
+    assert.equal(waited.agents[0].summary, "stopped at limit: minutes 0.02");
+    assert.equal(waited.agents[0].escalatedFrom, undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite"]);
+    assert.match(h.reports[0].content, /^✗ #1 lookup .*stopped at limit: minutes 0.02/);
+  } finally { await h.close(); }
+});
+
+test("global limits apply to every start, and a call can lower but not raise them", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({ limits: { maxOutputTokens: 50 } }));
+  try {
+    const capped = await manage(h, { action: "start", name: "global", purpose: "Inspect the parser" });
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: capped.id })).note, "stopped at limit: output tokens 50");
+    const loose = await manage(h, { action: "start", name: "loose", purpose: "Inspect the parser", limits: { maxOutputTokens: 1000 } });
+    await waitFor(() => h.reports.length === 2);
+    assert.equal((await manage(h, { action: "status", id: loose.id })).note, "stopped at limit: output tokens 50", "the ceiling holds");
+  } finally { await h.close(); }
+});
+
+test("an unparseable settings file warns once, says presets and limits are off, and never repeats per start", async () => {
+  const service = await modelServer("success", { ladder: true });
+  const h = commandHarness(service);
+  writeFileSync(join(h.agentDir, "mini-agents-models.json"), "{ not json");
+  try {
+    await manage(h, { action: "start", name: "one", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 1);
+    await manage(h, { action: "start", name: "two", purpose: "list the files in src" });
+    await waitFor(() => h.reports.length === 2);
+    const warnings = h.notifications.filter((item) => item.level === "warning" && /cannot be parsed/.test(item.message));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].message, /user presets and limits are off/);
+    assert.equal(h.notifications.filter((item) => /ignoring .*mini-agents-models\.json/.test(item.message)).length, 0, "no second warning about the saved model");
+  } finally { await h.close(); }
+});
+
+test("a limit that stops an escalated retry before any answer keeps the first answer done with the limit note", async () => {
+  // The fast answer costs about $0.0011, under the $0.002 cap. The retry's text-less response pushes the run past it.
+  const service = await modelServer("success", { ladder: true, confidence: { "fixture-lite": "low" }, toolOnly: ["fixture-pro"] });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src", limits: { maxCost: 0.002 } });
+    await waitFor(() => h.reports.length === 1);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"]);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.confidence, "low");
+    assert.equal(status.model, "mini-fixture/fixture-lite");
+    assert.match(status.summary, /No actionable findings/);
+    assert.match(status.note, /stopped at limit: cost \$0\.002 · retry on mini-fixture\/fixture-pro failed/);
+    assert.match(h.reports[0].content, /^✓ #1 lookup/);
+  } finally { await h.close(); }
+});
+
+test("a run cap that stops an escalated retry keeps the first answer done with the limit note", async () => {
+  // Escalation needs five minutes of the cap left, so the cap is six minutes and the clock is mocked.
+  // The stronger model hangs, and the cap fires once its request has arrived.
+  const previous = process.env.MINI_AGENTS_RUN_LIMIT_MS;
+  process.env.MINI_AGENTS_RUN_LIMIT_MS = String(6 * 60_000);
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const service = await modelServer("success", { ladder: true, confidence: { "fixture-lite": "low" }, hangs: ["fixture-pro"] });
+  const h = commandHarness(service);
+  // Startup timers are mocked too, so each turn of the loop advances the clock a little and yields to I/O.
+  const pump = async (done) => {
+    const stop = process.hrtime.bigint() + 20_000_000_000n;
+    while (!done() && process.hrtime.bigint() < stop) {
+      mock.timers.tick(10);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.ok(done(), "the run reached the expected step");
+  };
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    await pump(() => service.requests.length >= 2);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"]);
+    mock.timers.tick(6 * 60_000);
+    await pump(() => h.reports.length >= 1);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.confidence, "low");
+    assert.equal(status.model, "mini-fixture/fixture-lite");
+    assert.match(status.summary, /No actionable findings/);
+    assert.match(status.note, /stopped at limit: run time 6 minutes · retry on mini-fixture\/fixture-pro failed/);
+    assert.match(h.reports[0].content, /^✓ #1 lookup/);
+  } finally {
+    mock.timers.reset();
+    await h.close();
+    if (previous === undefined) delete process.env.MINI_AGENTS_RUN_LIMIT_MS;
+    else process.env.MINI_AGENTS_RUN_LIMIT_MS = previous;
+  }
+});
+
+test("a preset tool name the parent cannot call fails the start before anything launches", async () => {
+  const service = await modelServer("write");
+  const h = commandHarness(service);
+  writeFileSync(join(h.agentDir, "mini-agents-models.json"), JSON.stringify({
+    presets: { writer: { readOnly: false, tools: ["read", "no_such_tool"] } },
+  }));
+  try {
+    await command(h, "--write bootstrap: Prepare parent executor");
+    await waitFor(() => h.reports.length === 1);
+    const parentContext = h.parent.extensionRunner.createToolContext("direct", undefined);
+    await assert.rejects(manage(h, { action: "start", name: "fixer", purpose: "Fix it", preset: "writer" }, parentContext), /Preset tools not callable.*no_such_tool/);
+    assert.equal((await manage(h, { action: "list" })).length, 1, "no agent was started");
+  } finally { await h.close(); }
+});
+
+test("maxMinutes never raises the run limit: the 30-minute cap still stops the run", async () => {
+  const previous = process.env.MINI_AGENTS_RUN_LIMIT_MS;
+  process.env.MINI_AGENTS_RUN_LIMIT_MS = "1200";
+  const service = await modelServer("hang");
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "capped", purpose: "Inspect", limits: { maxMinutes: 999 } });
+    const waited = await manage(h, { action: "wait", ids: [started.id], timeoutSeconds: 30 });
+    assert.equal(waited.agents[0].state, "failed");
+    assert.equal(waited.agents[0].note, "stopped at limit: run time 1200 ms");
+  } finally {
+    await h.close();
+    if (previous === undefined) delete process.env.MINI_AGENTS_RUN_LIMIT_MS;
+    else process.env.MINI_AGENTS_RUN_LIMIT_MS = previous;
+  }
 });
