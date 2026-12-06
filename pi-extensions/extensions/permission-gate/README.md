@@ -1,6 +1,6 @@
 # Permission Gate
 
-Checks every `bash`, `write`, `edit`, `read`, `grep`, `find`, and `ls` call (including calls made from codemode scripts) before it runs.
+Checks every `bash`, `write`, `edit`, `read`, `grep`, `find`, and `ls` call before it runs.
 
 ## Modes
 

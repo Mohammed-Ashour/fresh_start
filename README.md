@@ -212,7 +212,7 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 - presets (`--preset review|research|explore|tests`, or your own in `mini-agents-models.json`) fill in defaults for an agent; per-agent `limits` on cost, output tokens or minutes stop a run gracefully and keep its answer
 - without a saved or explicit model, each agent gets a model and thinking level from its purpose (`/mini-agents config` sets the model, routing, budget, thinking, blocked models and limits in one panel; Sonnet 5.5 is always blocked)
 - your enabled skills drive the work; results and questions appear in the chat
-- replaces `/reviewers`, `/researchers` and `/implementer`; see `pi-extensions/extensions/mini-agents/README.md`
+- see `pi-extensions/extensions/mini-agents/README.md`
 
 ## CI
 
@@ -221,8 +221,8 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 | Job | Runner | Checks |
 |-----|--------|--------|
 | `shell` | Ubuntu | `bash -n` and shellcheck (`-x`) on `setup`, `lib/`, and every tracked `*.sh` |
-| `installer` | macOS | `scripts/check-installer-dry-run.sh`: help, list, and a dry run of every category and every catalog item in temporary HOME and Pi folders. brew, curl, sudo, chsh, git, pi, and similar commands are shimmed to fail, so only read-only probes run. Then `./setup install pi-extensions --dry-run` and `pi-skills`. `scripts/check-installer-real-run.sh` then runs `./setup install` for real in temporary folders with shimmed brew (absent), curl, git, pi and gh: an offline Homebrew download must fail without touching `.zprofile`, a skill installs with no pi agent folder, a config line is appended to a file without a trailing newline, retired auto-mode is removed, and a re-run reports up to date |
-| `extensions` | Ubuntu | Node 22, `pi` 1.7.0 and TypeScript 7.0.2 installed globally, then `pi-extensions/test.sh` with a temporary agent folder (one web test is skipped without pi-web-access) |
+| `installer` | macOS | `scripts/check-installer-dry-run.sh` runs help, list, and a dry run of every category and item in temporary folders. Shimmed brew, curl, sudo, chsh, git, pi and similar commands fail if called, so only read-only probes run. `scripts/check-picker.sh` drives the picker with scripted keys. `scripts/check-installer-real-run.sh` runs real installs in temporary folders: an offline Homebrew download must fail without touching `.zprofile`, a skill installs with no pi agent folder, a re-run reports up to date, and retired auto-mode is removed. Last, dry runs of the `pi-extensions` and `pi-skills` installs |
+| `extensions` | Ubuntu | Node 22, `pi` 1.7.0 and TypeScript 7.0.2 installed globally, then `pi-extensions/test.sh` with a temporary agent folder (the sandbox tests run only on macOS) |
 | `repo` | Ubuntu | catalog validation (unique names, every extension, skill, and prompt listed, requirements exist), skill front matter matches folder names, README rows match the catalog, Zed settings parse as JSONC, `zsh -n` on the Powerlevel10k config |
 
 Run the same checks locally:
@@ -230,6 +230,7 @@ Run the same checks locally:
 ```bash
 scripts/check-shell.sh                   # needs shellcheck: brew install shellcheck
 scripts/check-installer-dry-run.sh       # changes nothing; uses temporary folders
+scripts/check-picker.sh                  # scripted picker keys; no terminal needed
 scripts/check-installer-real-run.sh      # macOS; runs ./setup for real in temporary folders with shimmed commands
 scripts/check-repo.sh                    # needs node and zsh
 TSC="$(command -v tsc)" pi-extensions/test.sh   # needs pi on PATH (npm i -g @earendil-works/pi-coding-agent@1.7.0)

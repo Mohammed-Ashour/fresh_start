@@ -4,7 +4,7 @@ Named background agents for Pi. Your main agent can create and manage them direc
 
 ## Use
 
-Install this extension, then `/reload` or restart Pi. `/mini-agents` replaces `/reviewers`, `/researchers`, and `/implementer`.
+Install this extension, then `/reload` or restart Pi.
 
 ```text
 /mini-agents review: skipper review the current uncommitted changes
@@ -137,7 +137,7 @@ Escalation is a cost guard. A routed, read-only agent is retried once on the nex
 
 Sonnet 5.5 is never used, in any spelling: routing skips it, the model menu hides it, an explicit request for it is refused, and a parent on Sonnet 5.5 falls back to another model. That block can't be removed. `deny` blocks only routing; an explicit or saved model is used as chosen. Blocking the newest version of a family never falls back to an older one.
 
-This replaces the earlier `auto-mode` extension. Any `./setup install` or `./setup update` run that includes a pi item removes an installed copy, even when that item is already up to date. Its `~/.pi/agent/auto-mode.json` and `auto-mode-stats.json` are no longer read; re-add any blocks with `/mini-agents config deny add`.
+The retired `auto-mode` extension is replaced by this one. Any `./setup install` or `./setup update` run that includes a pi item removes an installed copy, even when that item is already up to date. Its `~/.pi/agent/auto-mode.json` and `auto-mode-stats.json` files are no longer read, so re-add any blocks with `/mini-agents config deny add`.
 
 ## Settings
 
@@ -168,8 +168,6 @@ Direct forms work in every mode, and tab completes the words. Outside the termin
 /mini-agents config deny clear
 /mini-agents config presets
 ```
-
-The earlier top-level `model`, `deny`, `routing` and `presets` commands were removed. Typing one prints a one-line pointer to its `config` form and changes nothing.
 
 The settings file is `~/.pi/agent/mini-agents-models.json`, next to the saved `model`. Change its values with `/mini-agents config`; the table is the reference. Missing or invalid values fall back to defaults, and a file that is not valid JSON is never overwritten. Thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
 
@@ -203,4 +201,4 @@ Each execution stops at the 30-minute run limit, including question waiting and 
 node --test pi-extensions/extensions/mini-agents/tests/*.test.mjs
 ```
 
-Tests use Pi's installed SDK, local fake model servers and mocked GitHub reads. They find the npm installation through `pi` on PATH, or an explicit `PI_BIN`. For standalone Pi installations, install the matching `@earendil-works/pi-coding-agent` npm version into a temporary directory and set `PI_PACKAGE_DIR` to that package directory. Nested and hoisted npm dependencies are supported. Optional web integration tests skip when pi-web-access is absent. Terminal rendering still needs an interactive check.
+Tests use Pi's installed SDK, local fake model servers and mocked GitHub reads. They find the npm installation through `pi` on PATH, or an explicit `PI_BIN`. For standalone Pi installations, install the matching `@earendil-works/pi-coding-agent` npm version into a temporary directory and set `PI_PACKAGE_DIR` to that package directory. Nested and hoisted npm dependencies are supported. Terminal rendering still needs an interactive check.
