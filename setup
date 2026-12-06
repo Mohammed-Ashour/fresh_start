@@ -390,12 +390,32 @@ run_install() {
 
 # ── commands ─────────────────────────────────────────────────────────────────
 
+# group_status INSTALLED TOTAL UPDATES CHANGED: "9/10 installed · 2 updates", or "not installed" when none is.
+group_status() {
+    local installed=$1 total=$2 updates=$3 changed=$4 text
+    if [[ $installed -eq 0 ]]; then
+        printf 'not installed'
+        return 0
+    fi
+    text="$installed/$total installed"
+    if [[ $updates -gt 0 ]]; then
+        text="$text · $updates update"
+        [[ $updates -gt 1 ]] && text="${text}s"
+    fi
+    if [[ $changed -gt 0 ]]; then
+        text="$text · $changed local change"
+        [[ $changed -gt 1 ]] && text="${text}s"
+    fi
+    printf '%s' "$text"
+}
+
 picker() {
-    local cat i state installed total group=0
+    local cat i state installed total updates changed group=0
     PICK_TITLE="Fresh macOS setup"
     PICK_GROUP_LABELS=()
     PICK_GROUP_KEYS=()
     PICK_GROUP_DETAILS=()
+    PICK_GROUP_STATUS=()
     PICK_ITEM_GROUP=()
     PICK_ITEM_VALUE=()
     PICK_ITEM_LABEL=()
@@ -404,20 +424,26 @@ picker() {
     while IFS= read -r cat; do
         installed=0
         total=0
+        updates=0
+        changed=0
         PICK_GROUP_LABELS+=("$(category_label "$cat")")
         PICK_GROUP_KEYS+=("$cat")
-        PICK_GROUP_DETAILS+=("")
+        PICK_GROUP_DETAILS+=("$(category_summary "$cat")")
         while IFS= read -r i; do
             state="$(item_state "$i")"
             total=$((total + 1))
-            case "$state" in installed|current|update|changed) installed=$((installed + 1)) ;; esac
+            case "$state" in
+                installed|current) installed=$((installed + 1)) ;;
+                update) installed=$((installed + 1)); updates=$((updates + 1)) ;;
+                changed) installed=$((installed + 1)); changed=$((changed + 1)) ;;
+            esac
             PICK_ITEM_GROUP+=("$group")
             PICK_ITEM_VALUE+=("${C_NAME[i]}")
             PICK_ITEM_LABEL+=("${C_NAME[i]}")
             PICK_ITEM_DETAIL+=("$(catalog_description "$i")")
             PICK_ITEM_STATE+=("$(item_label "$state")")
         done < <(catalog_members "$cat")
-        PICK_GROUP_DETAILS[group]="$installed of $total set up"
+        PICK_GROUP_STATUS+=("$(group_status "$installed" "$total" "$updates" "$changed")")
         group=$((group + 1))
     done < <(catalog_categories)
 

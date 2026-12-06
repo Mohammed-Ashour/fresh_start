@@ -41,7 +41,7 @@ flowchart TD
 - `lib/catalog.sh`: loads the catalog, resolves item and category names with requirements, suggests close names for typos.
 - `lib/system-items.sh`: formula, cask, config, and special-function items (Homebrew, Zsh, Oh My Zsh, Powerlevel10k, fzf, Ghostty keybindings) and the shared dry-run helpers.
 - `lib/pi-items.sh`: copy tracking for pi extensions, skills, and prompts (one implementation), the retired-extension and legacy-file migrations (run once per run when the plan has a pi item), and the pinned pi package.
-- `lib/installer-ui.sh`: output rows, confirmations, and the zero-dependency flat, paged picker (sized with `stty size`).
+- `lib/installer-ui.sh`: output rows, confirmations, and the zero-dependency picker: a groups screen (one line per category) and a group screen (its items, paged only when it does not fit), sized with `stty size`. `scripts/check-picker.sh` drives it with scripted keys.
 - `pi-extensions/extensions/codex-accounts/index.ts`: asynchronous Pi extension factory, `/codex` and `/codex-usage`, session lifecycle events.
 - `pi-extensions/extensions/codex-accounts/tests/`: Node test runner fixtures. Network responses and OAuth approval are fake; credentials use temporary directories.
 

@@ -102,6 +102,21 @@ category_label() {
     esac
 }
 
+# Short description of a category for the picker's groups screen.
+category_summary() {
+    case "$1" in
+        core) printf 'Shell, git, base tools' ;;
+        dev-tools) printf 'Lazygit, tmux, VS Code' ;;
+        editor) printf 'Zed and its settings' ;;
+        productivity) printf 'Apps for daily work' ;;
+        kubernetes) printf 'Docker and cluster tools' ;;
+        cli-tools) printf 'Everyday terminal tools' ;;
+        pi-extensions) printf 'Commands, guards, prompts' ;;
+        pi-skills) printf 'Reusable skills for pi' ;;
+        *) printf '' ;;
+    esac
+}
+
 # Description from the catalog, or for a pi-skill the first sentence of its SKILL.md front matter.
 catalog_description() {
     local i=$1 text

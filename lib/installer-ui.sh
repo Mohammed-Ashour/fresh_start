@@ -87,176 +87,280 @@ pick_clip() {
     fi
 }
 
-# ui_pick: a flat, paged checklist. Category header rows and item rows share one numbering. A number
-# toggles its row: a header toggles every item in its category, an item toggles itself. A category key
-# typed by name does the same as its header number. Keys: a all, n none, < > page, Enter plan, q quit.
+# Picker: two screens, one line per row, never wrapped.
+#   groups  one line per category: number, [x] [~] [ ], name, description, item count, status.
+#           A number toggles the whole group; o<n> opens group n; a and n select all or none; Enter shows
+#           the plan; q quits.
+#   group   one line per item of the open group: number, [x] [ ], name, description, status. A number
+#           toggles that item; a and n select all or none of the group; b or Enter goes back; q quits.
+#           The group pages (< >) only when it does not fit the terminal.
 #
 # Inputs (set by the caller):
-#   PICK_TITLE                                   heading text
-#   PICK_GROUP_LABELS, PICK_GROUP_KEYS, PICK_GROUP_DETAILS   one entry per category
-#   PICK_ITEM_GROUP                              category index of each item; items of a category are adjacent
-#   PICK_ITEM_VALUE, PICK_ITEM_LABEL, PICK_ITEM_DETAIL, PICK_ITEM_STATE   one entry per item
+#   PICK_TITLE                                                     heading text
+#   PICK_GROUP_LABELS, PICK_GROUP_KEYS, PICK_GROUP_DETAILS, PICK_GROUP_STATUS   one entry per category
+#   PICK_ITEM_GROUP                                                category index of each item; items of a category are adjacent
+#   PICK_ITEM_VALUE, PICK_ITEM_LABEL, PICK_ITEM_DETAIL, PICK_ITEM_STATE         one entry per item
 # Output: PICK_RESULT holds the PICK_ITEM_VALUE of every marked item. Returns 1 when the user quits.
-ui_pick() {
-    local ngroups=${#PICK_GROUP_LABELS[@]} nitems=${#PICK_ITEM_VALUE[@]}
-    local -a row_kind row_index tokens
-    local g i r idx token input error="" page=0 nrows name_width state_width desc_width
-    local page_size page_count start end total selected value number count_marked lower key box detail
-    local help="# or name toggles · a all · n none · < > page · Enter plan · q quit"
 
-    PICK_MARKS=()
-    for ((i = 0; i < nitems; i++)); do PICK_MARKS[i]=0; done
+# pick_page_size: sets PICK_PAGE_SIZE, the item rows that fit under the group heading (7 fixed lines and a spare).
+pick_page_size() {
+    PICK_PAGE_SIZE=$((PICK_ROWS - 8))
+    [[ $PICK_PAGE_SIZE -lt 5 ]] && PICK_PAGE_SIZE=5
+}
+
+# pick_box FIRST COUNT: sets PICK_BOX to [x] when all COUNT items from FIRST are marked, [~] when some are, else [ ].
+pick_box() {
+    local i first=$1 count=$2 marked=0
+    for ((i = first; i < first + count; i++)); do
+        [[ "${PICK_MARKS[i]}" == 1 ]] && marked=$((marked + 1))
+    done
+    PICK_BOX="[ ]"
+    PICK_BOX_COLOR=""
+    if [[ $count -gt 0 && $marked -eq $count ]]; then
+        PICK_BOX="[x]"
+        PICK_BOX_COLOR="$UI_GREEN"
+    elif [[ $marked -gt 0 ]]; then
+        PICK_BOX="[~]"
+    fi
+}
+
+# pick_set_range FIRST COUNT VALUE: marks (1) or clears (0) COUNT items from FIRST.
+pick_set_range() {
+    local i
+    for ((i = $1; i < $1 + $2; i++)); do PICK_MARKS[i]=$3; done
+}
+
+# pick_toggle_range FIRST COUNT: clears the range when all of it is marked, otherwise marks all of it.
+pick_toggle_range() {
+    pick_box "$1" "$2"
+    if [[ "$PICK_BOX" == "[x]" ]]; then pick_set_range "$1" "$2" 0; else pick_set_range "$1" "$2" 1; fi
+}
+
+# pick_line NUMBER COLOR BOX NAME_WIDTH NAME DETAIL COUNT STATUS: one row that fits the terminal. COUNT
+# gets its own column when not empty. DETAIL takes the room left over; STATUS is cut only when the
+# terminal is too narrow for both.
+pick_line() {
+    local number=$1 color=$2 box=$3 name_w=$4 name=$5 detail=$6 count=$7 status=$8
+    local rest avail desc_w
+    # Columns: number (3), gap, box (3), gap, name, gap, detail, gap, [count (8), gap,] status.
+    rest=$((PICK_COLS - 1 - 12 - name_w))
+    [[ -n "$count" ]] && rest=$((rest - 10))
+    avail=$((rest - 2))
+    [[ ${#status} -gt $avail ]] && status="$(pick_clip "$status" "$avail")"
+    desc_w=$((avail - ${#status}))
+    [[ $desc_w -lt 0 ]] && desc_w=0
+    printf '%3d  %s%s%s  %-*s  %s%-*s%s  ' "$number" "$color" "$box" "$UI_RESET" \
+        "$name_w" "$(pick_clip "$name" "$name_w")" "$UI_DIM" "$desc_w" "$(pick_clip "$detail" "$desc_w")" "$UI_RESET"
+    [[ -n "$count" ]] && printf '%-8s  ' "$count"
+    printf '%s\n' "$status"
+}
+
+# pick_footer ERROR: the selected count, the error line, and the prompt.
+pick_footer() {
+    local i marked=0
+    for ((i = 0; i < PICK_NITEMS; i++)); do [[ "${PICK_MARKS[i]}" == 1 ]] && marked=$((marked + 1)); done
+    printf '\n%sSelected: %d item(s)%s\n' "$UI_DIM" "$marked" "$UI_RESET"
+    printf '%s%s%s\n' "$UI_RED" "$1" "$UI_RESET"
+    printf '> '
+}
+
+# pick_show_groups ERROR: the groups screen. Every category fits on one line each.
+pick_show_groups() {
+    local g count text
+    printf '\033[2J\033[H%s%s%s\n' "$UI_BOLD" "$(pick_clip "$PICK_TITLE" $((PICK_COLS - 1)))" "$UI_RESET"
+    text="1-$PICK_NGROUPS toggle group, o<n> open group, a all, n none, Enter plan, q quit"
+    printf '%s%s%s\n\n' "$UI_DIM" "$(pick_clip "$text" $((PICK_COLS - 1)))" "$UI_RESET"
+    for ((g = 0; g < PICK_NGROUPS; g++)); do
+        count=${PICK_GROUP_COUNT[g]}
+        pick_box "${PICK_GROUP_FIRST[g]}" "$count"
+        pick_line $((g + 1)) "$PICK_BOX_COLOR" "$PICK_BOX" "$PICK_NAME_W" "${PICK_GROUP_LABELS[g]}" \
+            "${PICK_GROUP_DETAILS[g]}" "$count item$([[ $count == 1 ]] || printf s)" "${PICK_GROUP_STATUS[g]}"
+    done
+    pick_footer "$1"
+}
+
+# pick_show_group ERROR: the open group's items. Pages only when the items do not fit.
+pick_show_group() {
+    local g=$PICK_OPEN first count pages start end r i title text
+    first=${PICK_GROUP_FIRST[g]}
+    count=${PICK_GROUP_COUNT[g]}
+    pick_page_size
+    pages=$(((count + PICK_PAGE_SIZE - 1) / PICK_PAGE_SIZE))
+    [[ $pages -lt 1 ]] && pages=1
+    [[ $PICK_PAGE -ge $pages ]] && PICK_PAGE=$((pages - 1))
+    [[ $PICK_PAGE -lt 0 ]] && PICK_PAGE=0
+
+    title="$PICK_TITLE > ${PICK_GROUP_LABELS[g]}"
+    text="1-$count toggle item, a all, n none, b or Enter back, q quit"
+    if [[ $pages -gt 1 ]]; then
+        title="$title (page $((PICK_PAGE + 1))/$pages)"
+        text="$text, < > page"
+    fi
+    printf '\033[2J\033[H%s%s%s\n' "$UI_BOLD" "$(pick_clip "$title" $((PICK_COLS - 1)))" "$UI_RESET"
+    printf '%s%s%s\n\n' "$UI_DIM" "$(pick_clip "$text" $((PICK_COLS - 1)))" "$UI_RESET"
+
+    start=$((PICK_PAGE * PICK_PAGE_SIZE))
+    end=$((start + PICK_PAGE_SIZE))
+    [[ $end -gt $count ]] && end=$count
+    for ((r = start; r < end; r++)); do
+        i=$((first + r))
+        pick_box "$i" 1
+        pick_line $((r + 1)) "$PICK_BOX_COLOR" "$PICK_BOX" "$PICK_ITEM_NAME_W" "${PICK_ITEM_LABEL[i]}" \
+            "${PICK_ITEM_DETAIL[i]}" "" "${PICK_ITEM_STATE[i]}"
+    done
+    pick_footer "$1"
+}
+
+# pick_groups_key TOKEN: one key on the groups screen. Sets PICK_NEXT (quit or view) or PICK_ERROR.
+pick_groups_key() {
+    local token=$1 lower g i
+    lower="$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$token" =~ ^[0-9]+$ ]]; then
+        g=$((10#$token - 1))
+        if [[ $g -lt 0 || $g -ge $PICK_NGROUPS ]]; then
+            PICK_ERROR="No group $token."
+            return 0
+        fi
+        pick_toggle_range "${PICK_GROUP_FIRST[g]}" "${PICK_GROUP_COUNT[g]}"
+    elif [[ "$lower" =~ ^o([0-9]+)$ ]]; then
+        g=$((10#${BASH_REMATCH[1]} - 1))
+        if [[ $g -lt 0 || $g -ge $PICK_NGROUPS ]]; then
+            PICK_ERROR="No group ${BASH_REMATCH[1]}."
+            return 0
+        fi
+        PICK_OPEN=$g
+        PICK_PAGE=0
+        PICK_NEXT=view
+    else
+        case "$lower" in
+            q|quit) PICK_NEXT=quit ;;
+            a|all) pick_set_range 0 "$PICK_NITEMS" 1 ;;
+            n|none) pick_set_range 0 "$PICK_NITEMS" 0 ;;
+            *)
+                # A category key (core, dev-tools, ...) toggles that group, as a number does.
+                g=-1
+                for ((i = 0; i < PICK_NGROUPS; i++)); do
+                    if [[ "${PICK_GROUP_KEYS[i]}" == "$lower" ]]; then g=$i; break; fi
+                done
+                if [[ $g -lt 0 ]]; then
+                    PICK_ERROR="Unknown selection: $token"
+                else
+                    pick_toggle_range "${PICK_GROUP_FIRST[g]}" "${PICK_GROUP_COUNT[g]}"
+                fi
+                ;;
+        esac
+    fi
+}
+
+# pick_group_key TOKEN: one key on an open group's screen. Sets PICK_NEXT (quit or view) or PICK_ERROR.
+pick_group_key() {
+    local token=$1 lower first count pages n
+    first=${PICK_GROUP_FIRST[PICK_OPEN]}
+    count=${PICK_GROUP_COUNT[PICK_OPEN]}
+    lower="$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$token" =~ ^[0-9]+$ ]]; then
+        n=$((10#$token))
+        if [[ $n -lt 1 || $n -gt $count ]]; then
+            PICK_ERROR="No item $token in this group."
+        elif [[ "${PICK_MARKS[first + n - 1]}" == 1 ]]; then
+            PICK_MARKS[first + n - 1]=0
+        else
+            PICK_MARKS[first + n - 1]=1
+        fi
+        return 0
+    fi
+    case "$lower" in
+        q|quit) PICK_NEXT=quit ;;
+        b|back) PICK_OPEN=-1; PICK_NEXT=view ;;
+        a|all) pick_set_range "$first" "$count" 1 ;;
+        n|none) pick_set_range "$first" "$count" 0 ;;
+        '>'|'<')
+            pick_page_size
+            pages=$(((count + PICK_PAGE_SIZE - 1) / PICK_PAGE_SIZE))
+            if [[ "$lower" == '>' && $PICK_PAGE -lt $((pages - 1)) ]]; then PICK_PAGE=$((PICK_PAGE + 1)); fi
+            if [[ "$lower" == '<' && $PICK_PAGE -gt 0 ]]; then PICK_PAGE=$((PICK_PAGE - 1)); fi
+            ;;
+        *) PICK_ERROR="Unknown selection: $token" ;;
+    esac
+}
+
+# pick_collect: fills PICK_RESULT with the marked items. Returns 1 when none are marked.
+pick_collect() {
+    local i
     PICK_RESULT=()
+    for ((i = 0; i < PICK_NITEMS; i++)); do
+        [[ "${PICK_MARKS[i]}" == 1 ]] && PICK_RESULT+=("${PICK_ITEM_VALUE[i]}")
+    done
+    [[ ${#PICK_RESULT[@]} -gt 0 ]]
+}
 
-    # Flat row list: every category header, followed by its items.
-    nrows=0
-    for ((g = 0; g < ngroups; g++)); do
-        row_kind[nrows]=G
-        row_index[nrows]=$g
-        nrows=$((nrows + 1))
-        for ((i = 0; i < nitems; i++)); do
-            if [[ "${PICK_ITEM_GROUP[i]}" == "$g" ]]; then
-                row_kind[nrows]=I
-                row_index[nrows]=$i
-                nrows=$((nrows + 1))
-            fi
-        done
+ui_pick() {
+    local g i input error="" token
+    local -a tokens
+    PICK_NGROUPS=${#PICK_GROUP_LABELS[@]}
+    PICK_NITEMS=${#PICK_ITEM_VALUE[@]}
+    PICK_MARKS=()
+    for ((i = 0; i < PICK_NITEMS; i++)); do PICK_MARKS[i]=0; done
+    PICK_RESULT=()
+    PICK_OPEN=-1
+    PICK_PAGE=0
+
+    # Items of a category are adjacent: each category has a first item index and a count.
+    PICK_GROUP_FIRST=()
+    PICK_GROUP_COUNT=()
+    for ((g = 0; g < PICK_NGROUPS; g++)); do
+        PICK_GROUP_FIRST[g]=0
+        PICK_GROUP_COUNT[g]=0
+    done
+    for ((i = 0; i < PICK_NITEMS; i++)); do
+        g=${PICK_ITEM_GROUP[i]}
+        [[ ${PICK_GROUP_COUNT[g]} -eq 0 ]] && PICK_GROUP_FIRST[g]=$i
+        PICK_GROUP_COUNT[g]=$((PICK_GROUP_COUNT[g] + 1))
     done
 
-    name_width=16
-    for ((i = 0; i < nitems; i++)); do
-        [[ ${#PICK_ITEM_LABEL[i]} -gt $name_width ]] && name_width=${#PICK_ITEM_LABEL[i]}
+    # Name columns fit the longest name, within fixed bounds.
+    PICK_NAME_W=8
+    for ((g = 0; g < PICK_NGROUPS; g++)); do
+        [[ ${#PICK_GROUP_LABELS[g]} -gt $PICK_NAME_W ]] && PICK_NAME_W=${#PICK_GROUP_LABELS[g]}
     done
-    [[ $name_width -gt 28 ]] && name_width=28
-    state_width=16
+    [[ $PICK_NAME_W -gt 24 ]] && PICK_NAME_W=24
+    PICK_ITEM_NAME_W=12
+    for ((i = 0; i < PICK_NITEMS; i++)); do
+        [[ ${#PICK_ITEM_LABEL[i]} -gt $PICK_ITEM_NAME_W ]] && PICK_ITEM_NAME_W=${#PICK_ITEM_LABEL[i]}
+    done
+    [[ $PICK_ITEM_NAME_W -gt 28 ]] && PICK_ITEM_NAME_W=28
 
     while true; do
         pick_size
-        # Fixed lines: title, help, blank, blank, selected count, error, prompt. Leave one spare line.
-        page_size=$((PICK_ROWS - 8))
-        [[ $page_size -lt 5 ]] && page_size=5
-        page_count=$(((nrows + page_size - 1) / page_size))
-        [[ $page -ge $page_count ]] && page=$((page_count - 1))
-        [[ $page -lt 0 ]] && page=0
-
-        printf '\033[2J\033[H%s%s%s' "$UI_BOLD" "$PICK_TITLE" "$UI_RESET"
-        [[ $page_count -gt 1 ]] && printf ' %s(page %d/%d)%s' "$UI_DIM" "$((page + 1))" "$page_count" "$UI_RESET"
-        printf '\n%s%s%s\n\n' "$UI_DIM" "$(pick_clip "$help" $((PICK_COLS - 1)))" "$UI_RESET"
-
-        start=$((page * page_size))
-        end=$((start + page_size))
-        [[ $end -gt $nrows ]] && end=$nrows
-        for ((r = start; r < end; r++)); do
-            idx=${row_index[r]}
-            number=$((r + 1))
-            if [[ "${row_kind[r]}" == G ]]; then
-                total=0
-                selected=0
-                for ((i = 0; i < nitems; i++)); do
-                    if [[ "${PICK_ITEM_GROUP[i]}" == "$idx" ]]; then
-                        total=$((total + 1))
-                        [[ "${PICK_MARKS[i]}" == 1 ]] && selected=$((selected + 1))
-                    fi
-                done
-                box="[ ]"
-                [[ $selected -gt 0 && $selected -lt $total ]] && box="[-]"
-                [[ $selected -gt 0 && $selected -eq $total ]] && box="[x]"
-                detail="${PICK_GROUP_DETAILS[idx]}"
-                desc_width=$((PICK_COLS - 1 - 9 - name_width - 1))
-                [[ $desc_width -lt 0 ]] && desc_width=0
-                printf '%4d %s %s%-*s%s %s%s%s\n' "$number" "$box" "$UI_BOLD" "$name_width" "${PICK_GROUP_LABELS[idx]}" "$UI_RESET" \
-                    "$UI_DIM" "$(pick_clip "$detail" "$desc_width")" "$UI_RESET"
-            else
-                box="[ ]"
-                [[ "${PICK_MARKS[idx]}" == 1 ]] && box="${UI_GREEN}[x]${UI_RESET}"
-                desc_width=$((PICK_COLS - 1 - 9 - name_width - 1 - 1 - state_width))
-                [[ $desc_width -lt 0 ]] && desc_width=0
-                detail="$(pick_clip "${PICK_ITEM_DETAIL[idx]}" "$desc_width")"
-                printf '%4d %s %-*s %s%-*s%s %s\n' "$number" "$box" "$name_width" "${PICK_ITEM_LABEL[idx]}" \
-                    "$UI_DIM" "$desc_width" "$detail" "$UI_RESET" "$(pick_clip "${PICK_ITEM_STATE[idx]}" "$state_width")"
-            fi
-        done
-
-        count_marked=0
-        for ((i = 0; i < nitems; i++)); do [[ "${PICK_MARKS[i]}" == 1 ]] && count_marked=$((count_marked + 1)); done
-        printf '\n%sSelected: %d item(s)%s\n' "$UI_DIM" "$count_marked" "$UI_RESET"
-        printf '%s%s%s\n' "$UI_RED" "$error" "$UI_RESET"
-        printf '> '
-
-        read -r input || return 1
+        if [[ $PICK_OPEN -lt 0 ]]; then pick_show_groups "$error"; else pick_show_group "$error"; fi
         error=""
+        read -r input || return 1
         input="${input//,/ }"
-        if [[ -z "${input// /}" ]]; then
-            PICK_RESULT=()
-            for ((i = 0; i < nitems; i++)); do
-                [[ "${PICK_MARKS[i]}" == 1 ]] && PICK_RESULT+=("${PICK_ITEM_VALUE[i]}")
-            done
-            if [[ ${#PICK_RESULT[@]} -eq 0 ]]; then
-                error="Select at least one item."
+        read -r -a tokens <<< "$input"
+
+        if [[ ${#tokens[@]} -eq 0 ]]; then
+            # Enter: back from a group, or plan from the groups screen.
+            if [[ $PICK_OPEN -ge 0 ]]; then
+                PICK_OPEN=-1
                 continue
             fi
-            return 0
+            if pick_collect; then return 0; fi
+            error="Select at least one item."
+            continue
         fi
 
-        read -r -a tokens <<< "$input"
-        for token in ${tokens[@]+"${tokens[@]}"}; do
-            lower="$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')"
-            case "$token" in
-                q|Q) return 1 ;;
-                a|A|all)
-                    for ((i = 0; i < nitems; i++)); do PICK_MARKS[i]=1; done
-                    ;;
-                n|N|none)
-                    for ((i = 0; i < nitems; i++)); do PICK_MARKS[i]=0; done
-                    ;;
-                '>'|next)
-                    [[ $page -lt $((page_count - 1)) ]] && page=$((page + 1))
-                    ;;
-                '<'|prev)
-                    [[ $page -gt 0 ]] && page=$((page - 1))
-                    ;;
-                *)
-                    if [[ "$token" =~ ^[0-9]+$ ]]; then
-                        number=$((10#$token))
-                        if [[ $number -lt 1 || $number -gt $nrows ]]; then
-                            error="No row $number."
-                            break
-                        fi
-                        idx=${row_index[number - 1]}
-                        if [[ "${row_kind[number - 1]}" == G ]]; then
-                            pick_toggle_group "$idx"
-                        else
-                            if [[ "${PICK_MARKS[idx]}" == 1 ]]; then PICK_MARKS[idx]=0; else PICK_MARKS[idx]=1; fi
-                        fi
-                    else
-                        g=-1
-                        for ((i = 0; i < ngroups; i++)); do
-                            key="${PICK_GROUP_KEYS[i]}"
-                            if [[ "$key" == "$lower" ]]; then g=$i; break; fi
-                        done
-                        if [[ $g -lt 0 ]]; then
-                            error="Unknown selection: $token"
-                            break
-                        fi
-                        pick_toggle_group "$g"
-                    fi
-                    ;;
+        for token in "${tokens[@]}"; do
+            PICK_NEXT=""
+            PICK_ERROR=""
+            if [[ $PICK_OPEN -lt 0 ]]; then pick_groups_key "$token"; else pick_group_key "$token"; fi
+            case "$PICK_NEXT" in
+                quit) return 1 ;;
+                view) break ;;
             esac
+            if [[ -n "$PICK_ERROR" ]]; then
+                error="$PICK_ERROR"
+                break
+            fi
         done
-    done
-}
-
-# pick_toggle_group GROUP: marks every item of the category, or clears them when all are marked.
-pick_toggle_group() {
-    local group=$1 i total=0 selected=0 value
-    for ((i = 0; i < ${#PICK_ITEM_VALUE[@]}; i++)); do
-        if [[ "${PICK_ITEM_GROUP[i]}" == "$group" ]]; then
-            total=$((total + 1))
-            [[ "${PICK_MARKS[i]}" == 1 ]] && selected=$((selected + 1))
-        fi
-    done
-    if [[ $selected -eq $total ]]; then value=0; else value=1; fi
-    for ((i = 0; i < ${#PICK_ITEM_VALUE[@]}; i++)); do
-        [[ "${PICK_ITEM_GROUP[i]}" == "$group" ]] && PICK_MARKS[i]=$value
     done
 }

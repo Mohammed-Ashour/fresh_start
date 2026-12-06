@@ -28,7 +28,12 @@ Exit status: `0` success, `1` an item failed, `2` usage error (unknown name or o
 
 ### Picker and status
 
-Run `./setup` in a terminal. The picker is one flat list with a header row per category, numbered like the items. A number toggles its row (a category header toggles all of its items), and a category name such as `editor` does the same. `a` selects all, `n` clears, `<` and `>` change page, Enter shows the plan and asks to continue, and `q` quits. The key line at the top always lists these keys.
+Run `./setup` in a terminal. The picker opens on the groups: one line per category, with its description, item count, and status (for example `9/10 installed · 2 updates`, or `not installed`). The mark in front of a group is `[x]` when all of its items are selected, `[~]` when some are, and `[ ]` when none are.
+
+- On the groups screen, a number toggles the whole group (a category name such as `editor` does the same), `o<n>` such as `o7` opens group 7 to pick its items, `a` selects everything, `n` clears it, Enter shows the plan and asks to continue, and `q` quits.
+- In an open group, a number toggles one item, `a` and `n` select or clear the group, and `b` or Enter goes back to the groups. A group longer than the terminal pages with `<` and `>`.
+
+The key line at the top always lists the keys for the screen you are on. Nothing is selected when the picker opens.
 
 Each item shows one status:
 
