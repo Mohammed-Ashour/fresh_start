@@ -203,7 +203,7 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 
 **Mini Agents**
 - `/mini-agents <name>: <purpose>` starts a named background agent; the main model can create and manage the same agents with `mini_agents`
-- live agents appear in a widget above the editor with state, model, thinking, time, tokens, and cost, and it clears once they finish; `/mini-agents` or `Alt+M` opens a dashboard with the same controls as `list`, `peek`, `message`, `reply`, and `stop`
+- live agents appear in a widget above the editor with state, model, thinking, time, tokens, and cost, and it clears once they finish; `/mini-agents` or `Ctrl+\` opens a dashboard with the same controls as `list`, `peek`, `message`, `reply`, and `stop`
 - completed agents retain their conversation for follow-up messages
 - the model tool starts up to six agents in one call and `wait`s for them; each result is a short answer with a confidence (the full report stays on disk); a routed read-only agent that fails or reports low confidence is retried once on a stronger model
 - read-only by default; `--write` adds the parent's callable tools with live permission checks in the shared checkout

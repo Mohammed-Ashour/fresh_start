@@ -947,7 +947,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
         const lines = shown.map((view) => agentLine(view, width, paint));
         const cap = widgetCap(tui.terminal?.rows);
         if (lines.length <= cap) return lines;
-        return [...lines.slice(0, cap - 1), truncateToWidth(paint("muted", `+${lines.length - cap + 1} more · alt+m`), width)];
+        return [...lines.slice(0, cap - 1), truncateToWidth(paint("muted", `+${lines.length - cap + 1} more · ctrl+\\`), width)];
       },
       invalidate(): void {},
     }) : undefined);
@@ -1539,7 +1539,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
   }
 
   const help = [
-    "/mini-agents                 dashboard of all agents (also Alt+M): ↑↓ select · Enter log · m message · r reply · s stop · x stop active",
+    "/mini-agents                 dashboard of all agents (also Ctrl+\\): ↑↓ select · Enter log · m message · r reply · s stop · x stop active",
     "/mini-agents [--preset <name>] [--write] [--web] [--pr] [--context] <name>: <purpose>",
     "/mini-agents list | help",
     "/mini-agents config          settings panel: model, routing, budget, free models, thinking, blocked models, limits, presets (each change saved at once)",
@@ -1808,8 +1808,9 @@ export default function miniAgents(pi: ExtensionAPI): void {
     throw new Error(`Unknown config setting "${sub}". ${SETTINGS_USAGE}`);
   }
 
-  // Alt+M is not bound by Pi's defaults (see docs/keybindings.md). Rebind with the keybindings file if needed.
-  pi.registerShortcut("alt+m", {
+  // Ctrl+\ is free in Pi's defaults (docs/keybindings.md) and every terminal sends it (0x1c)
+  // without extra settings, unlike Alt/Option on macOS. Rebind with the keybindings file if needed.
+  pi.registerShortcut("ctrl+\\", {
     description: "Open the mini-agents dashboard",
     handler: async (ctx) => {
       if (ctx.mode !== "tui") return;
