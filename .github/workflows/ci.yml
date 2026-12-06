@@ -1,0 +1,134 @@
+# CI for the repository: shell scripts, installer dry runs, extension tests and repo consistency.
+# No secrets and no model calls. Each job runs only when its paths changed.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      shell: ${{ steps.filter.outputs.shell }}
+      installer: ${{ steps.filter.outputs.installer }}
+      extensions: ${{ steps.filter.outputs.extensions }}
+      repo: ${{ steps.filter.outputs.repo }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            shell:
+              - 'setup'
+              - '**/*.sh'
+              - 'lib/**'
+              - 'scripts/check-shell.sh'
+              - '.github/workflows/ci.yml'
+            installer:
+              - 'setup'
+              - 'lib/**'
+              - 'configs/**'
+              - 'pi-extensions/prompts/**'
+              - 'pi-extensions/extensions/**'
+              - 'pi-skills/skills/**'
+              - 'scripts/check-installer-dry-run.sh'
+              - 'scripts/check-installer-real-run.sh'
+              - 'scripts/check-picker.sh'
+              - '.github/workflows/ci.yml'
+            extensions:
+              - 'pi-extensions/**'
+              - '.github/workflows/ci.yml'
+            repo:
+              - 'README.md'
+              - 'setup'
+              - 'lib/**'
+              - 'configs/**'
+              - 'pi-extensions/**'
+              - 'pi-skills/**'
+              - 'scripts/check-repo.*'
+              - '.github/workflows/ci.yml'
+
+  shell:
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck if the image lacks it
+        run: command -v shellcheck || sudo apt-get install -y shellcheck
+      - name: bash -n and shellcheck on every tracked script
+        run: scripts/check-shell.sh
+
+  installer:
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dry-run every category and item (shimmed commands must not run)
+        run: scripts/check-installer-dry-run.sh
+      - name: Scripted picker keys (groups, group screen, paging, width) on a fixed 80 x 24 terminal
+        run: scripts/check-picker.sh
+      - name: Real run of ./setup in temporary folders (offline Homebrew, skills without an agent folder, re-run)
+        # Temporary folders only; brew is absent, and curl, git, pi, gh, chsh are shims that log every call.
+        run: scripts/check-installer-real-run.sh
+      - name: Dry-run the Pi extension and skill installs in temporary agent folders
+        # pi is not installed in this job; the dry runs only report what they would do.
+        run: |
+          export PI_CODING_AGENT_DIR="$RUNNER_TEMP/pi-agent" PI_SKILLS_DIR="$RUNNER_TEMP/skills"
+          mkdir -p "$PI_CODING_AGENT_DIR"
+          ./setup install pi-extensions --dry-run | tee "$RUNNER_TEMP/extensions-dry-run.txt"
+          grep -q 'Dry run' "$RUNNER_TEMP/extensions-dry-run.txt"
+          ./setup install pi-skills --dry-run | tee "$RUNNER_TEMP/skills-dry-run.txt"
+          grep -q 'Dry run' "$RUNNER_TEMP/skills-dry-run.txt"
+
+  extensions:
+    needs: changes
+    if: needs.changes.outputs.extensions == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install pi and TypeScript
+        run: npm i -g @earendil-works/pi-coding-agent@1.7.0 typescript@7.0.2
+      - name: Extension tests and type check
+        # Tests that read the agent folder use a temporary one, never the runner's ~/.pi.
+        # The runner context isn't allowed in job-level env, so set it here.
+        run: |
+          export PI_CODING_AGENT_DIR="$RUNNER_TEMP/pi-agent"
+          mkdir -p "$PI_CODING_AGENT_DIR"
+          TSC="$(command -v tsc)" pi-extensions/test.sh
+
+  repo:
+    needs: changes
+    if: needs.changes.outputs.repo == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install zsh for the Powerlevel10k syntax check
+        run: sudo apt-get update && sudo apt-get install -y zsh
+      - name: Catalog, skills, extensions, README rows, Zed JSONC and p10k syntax
+        run: scripts/check-repo.sh

@@ -1,0 +1,204 @@
+#!/bin/bash
+#
+# scripts/check-installer-real-run.sh - run ./setup for real in temporary folders, with shimmed commands.
+#
+# Unlike check-installer-dry-run.sh, the installs really happen: files are copied, config lines are
+# appended, and the state files are written. The machine is kept out of it:
+#   - HOME, PI_CODING_AGENT_DIR, and PI_SKILLS_DIR point into a temporary folder;
+#   - PATH holds only the shims and the system folders, and Homebrew is absent (no brew anywhere);
+#   - curl, git, pi, gh, and chsh are shims. They log every call. curl prints a tiny installer when
+#     CURL_MODE=ok and fails (offline) otherwise; git clone creates the folder; pi keeps a package list.
+# The checks: an offline Homebrew download fails, reports its skipped brew items, and does not touch
+# .zprofile; a skill installs with no pi agent folder; a config line is appended to a file without a
+# trailing newline; a re-run reports up to date; and retired auto-mode is removed even when everything
+# else is current.
+#
+# Usage: scripts/check-installer-real-run.sh        (macOS: needs /bin/bash and the system tools)
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+SHIMS="$WORK/shims"
+STATE="$WORK/state"
+LOG="$WORK/commands.log"
+HOME_DIR="$WORK/home"
+PI_DIR="$WORK/pi-agent"
+SKILLS_DIR="$WORK/skills"
+BREW_PREFIX="$WORK/brew-absent"
+mkdir -p "$SHIMS" "$STATE" "$HOME_DIR"
+: > "$LOG"
+
+# Shims. Each logs its arguments to $SHIM_LOG first. Unknown uses exit 97, so an unexpected call fails.
+cat > "$SHIMS/curl" <<'SHIM'
+#!/bin/bash
+echo "curl $*" >> "$SHIM_LOG"
+if [[ "${CURL_MODE:-fail}" != ok ]]; then
+    echo "curl: (6) Could not resolve host (offline shim)" >&2
+    exit 6
+fi
+for url in "$@"; do last="$url"; done
+case "$last" in
+    *ohmyzsh*) printf '%s\n' 'mkdir -p "$HOME/.oh-my-zsh" && touch "$HOME/.oh-my-zsh/oh-my-zsh.sh"' ;;
+    *) exit 22 ;;
+esac
+SHIM
+cat > "$SHIMS/git" <<'SHIM'
+#!/bin/bash
+echo "git $*" >> "$SHIM_LOG"
+if [[ "$1" == clone ]]; then
+    for dest in "$@"; do last="$dest"; done
+    mkdir -p "$last" && touch "$last/powerlevel10k.zsh-theme"
+    exit $?
+fi
+exit 97
+SHIM
+cat > "$SHIMS/pi" <<'SHIM'
+#!/bin/bash
+echo "pi $*" >> "$SHIM_LOG"
+case "$1" in
+    list)
+        if [[ -s "$SHIM_STATE/pi-packages" ]]; then sed 's/^/  /' "$SHIM_STATE/pi-packages"; else echo "No packages installed."; fi
+        exit 0
+        ;;
+    install)
+        echo "$2" >> "$SHIM_STATE/pi-packages"
+        echo "Installed $2"
+        exit 0
+        ;;
+esac
+exit 97
+SHIM
+cat > "$SHIMS/gh" <<'SHIM'
+#!/bin/bash
+echo "gh $*" >> "$SHIM_LOG"
+[[ "$1 $2" == "auth status" ]] && exit 1
+exit 97
+SHIM
+for name in chsh sudo; do
+    cat > "$SHIMS/$name" <<SHIM
+#!/bin/bash
+echo "$name \$*" >> "\$SHIM_LOG"
+exit 97
+SHIM
+done
+chmod +x "$SHIMS"/*
+
+export HOME="$HOME_DIR"
+export PI_CODING_AGENT_DIR="$PI_DIR"
+export PI_SKILLS_DIR="$SKILLS_DIR"
+export HOMEBREW_PREFIX="$BREW_PREFIX"
+export SHIM_LOG="$LOG" SHIM_STATE="$STATE"
+export PATH="$SHIMS:/usr/bin:/bin:/usr/sbin:/sbin"
+unset ZSH_CUSTOM
+
+[[ -z "$(command -v brew || true)" ]] || { echo "FAIL: brew is on the test PATH" >&2; exit 1; }
+
+OUT=""
+# run_setup LABEL STATUS ARGS...: runs ./setup, requires STATUS as its exit status, keeps the output in OUT.
+run_setup() {
+    local label="$1" want="$2" code=0
+    shift 2
+    OUT="$WORK/out-$RANDOM.txt"
+    "$ROOT/setup" "$@" > "$OUT" 2>&1 || code=$?
+    if [[ "$code" != "$want" ]]; then
+        echo "FAIL: $label: ./setup $* exited $code, expected $want" >&2
+        cat "$OUT" >&2
+        exit 1
+    fi
+    echo "ok: $label"
+}
+
+# expect_text TEXT LABEL: the last run's output contains TEXT.
+expect_text() {
+    if ! grep -Fq -- "$1" "$OUT"; then
+        echo "FAIL: $2: \"$1\" is missing from the output" >&2
+        cat "$OUT" >&2
+        exit 1
+    fi
+    echo "ok: $2"
+}
+
+# expect_file FILE TEXT LABEL: FILE contains the whole line TEXT.
+expect_file() {
+    if ! grep -Fxq -- "$2" "$1" 2>/dev/null; then
+        echo "FAIL: $3: line \"$2\" is missing from $1" >&2
+        exit 1
+    fi
+    echo "ok: $3"
+}
+
+expect_log() {
+    if ! grep -Fq -- "$1" "$LOG"; then
+        echo "FAIL: $2: no \"$1\" in the command log" >&2
+        cat "$LOG" >&2
+        exit 1
+    fi
+    echo "ok: $2"
+}
+
+# 1. Offline Homebrew: the download fails, so brew items are skipped with one line, and nothing is appended.
+export CURL_MODE=fail
+run_setup "offline Homebrew: dry run lists the download without running it" 0 install bat --dry-run
+[[ ! -e "$HOME_DIR/.zprofile" ]] || { echo "FAIL: dry run wrote .zprofile" >&2; exit 1; }
+run_setup "offline Homebrew: install fails and the run exits 1" 1 install bat
+expect_text "Skipped 1 item(s) because homebrew failed: bat" "brew items are skipped with one reason"
+expect_log "curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" "Homebrew installer was downloaded first"
+[[ ! -e "$HOME_DIR/.zprofile" ]] || { echo "FAIL: .zprofile was written after a failed Homebrew install" >&2; exit 1; }
+[[ ! -e "$BREW_PREFIX/bin/brew" ]] || { echo "FAIL: a brew binary appeared" >&2; exit 1; }
+echo "ok: no shellenv line was appended to .zprofile"
+
+# 2. Oh My Zsh and Powerlevel10k from downloaded scripts; a config file without a trailing newline.
+printf 'font-size = 14' > "$HOME_DIR/ghostty-config.tmp"
+mkdir -p "$HOME_DIR/.config/ghostty"
+mv "$HOME_DIR/ghostty-config.tmp" "$HOME_DIR/.config/ghostty/config"
+export CURL_MODE=ok
+run_setup "Oh My Zsh, Powerlevel10k, and Ghostty keybinds install" 0 install powerlevel10k ghostty-keybinds
+[[ -f "$HOME_DIR/.oh-my-zsh/oh-my-zsh.sh" ]] || { echo "FAIL: Oh My Zsh was not installed" >&2; exit 1; }
+echo "ok: Oh My Zsh installed from the downloaded script"
+expect_file "$HOME_DIR/.config/ghostty/config" "font-size = 14" "the existing line is kept on its own line"
+expect_file "$HOME_DIR/.config/ghostty/config" 'keybind = "ctrl+shift+r=reload_config"' "the keybind is appended on a new line"
+expect_file "$HOME_DIR/.zshrc" 'ZSH_THEME="powerlevel10k/powerlevel10k"' "the theme is set in .zshrc"
+
+# 3. A skill with no pi agent folder: the dry run and the install both succeed, and the skill creates its folder.
+[[ ! -e "$PI_DIR" ]] || { echo "FAIL: the test starts with a pi agent folder" >&2; exit 1; }
+run_setup "skill dry run with no pi agent folder exits 0" 0 install grill-me --dry-run
+run_setup "skill install with no pi agent folder exits 0" 0 install grill-me
+[[ -f "$SKILLS_DIR/grill-me/SKILL.md" ]] || { echo "FAIL: grill-me was not copied" >&2; exit 1; }
+[[ ! -e "$PI_DIR" ]] || { echo "FAIL: a skill install created the pi agent folder" >&2; exit 1; }
+echo "ok: skill installed into its own folder; the pi agent folder was not created"
+
+# 4. Extension, prompt adoption, and the pinned package. The prompt is an identical copy from an earlier installer.
+mkdir -p "$PI_DIR/prompts"
+cp "$ROOT/pi-extensions/prompts/commit.md" "$PI_DIR/prompts/commit.md"
+run_setup "extension, identical prompt, and pi-web-access install" 0 install latest-model commit-prompt mini-agents
+[[ -f "$PI_DIR/extensions/latest-model/index.ts" || -d "$PI_DIR/extensions/latest-model" ]] || { echo "FAIL: latest-model was not copied" >&2; exit 1; }
+echo "ok: latest-model copied"
+expect_file "$PI_DIR/prompts/.fresh-start-state" "$(printf 'commit.md\t%s' "$(shasum -a 256 "$ROOT/pi-extensions/prompts/commit.md" | awk '{print $1}')")" "the identical prompt is adopted with a state record"
+expect_log "pi install npm:pi-web-access@0.48.0" "the pinned package is installed through pi"
+
+# 5. Re-run: everything is current, but an old auto-mode extension is still present and must be removed.
+mkdir -p "$PI_DIR/extensions/auto-mode"
+printf 'export default {};\n' > "$PI_DIR/extensions/auto-mode/index.ts"
+run_setup "re-run with auto-mode present exits 0" 0 install latest-model grill-me commit-prompt mini-agents
+expect_text "up to date" "current items report up to date"
+expect_text "auto-mode" "auto-mode is reported"
+[[ ! -e "$PI_DIR/extensions/auto-mode" ]] || { echo "FAIL: auto-mode was not removed" >&2; exit 1; }
+echo "ok: auto-mode removed although everything else is current"
+expect_text "already set up" "pi-web-access is already set up (pi list shows it)"
+installs="$(grep -c '^pi install ' "$LOG" || true)"
+[[ "$installs" == 1 ]] || { echo "FAIL: pi install ran $installs times, expected once" >&2; exit 1; }
+echo "ok: pi-web-access was not reinstalled"
+
+# 6. Update reports up to date, and the summary uses update wording.
+run_setup "update exits 0" 0 update
+expect_text "Up to date" "update summary uses its own wording"
+
+# 7. Nothing was run that can change the machine outside the temporary folders.
+unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status)' "$LOG" || true)"
+[[ -z "$unexpected" ]] || { echo "FAIL: unexpected commands ran:" >&2; echo "$unexpected" >&2; exit 1; }
+echo "ok: only the expected shims were called"
+
+echo "Installer real run passed in temporary folders."

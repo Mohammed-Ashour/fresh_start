@@ -2,12 +2,12 @@
 
 Use several ChatGPT accounts with Pi's normal Codex models. Select a default account, rotate when quota runs out, and see **remaining** quota and reset times.
 
-Requires Pi 1.1.0's native provider and ModelRuntime APIs. Tested on Node 22.
+Uses Pi's native provider and ModelRuntime APIs. CI runs its tests with Pi 1.7.0 on Node 22.
 
 ## Start here
 
 ```bash
-./pi-extensions/setup.sh codex-accounts
+./setup install codex-accounts
 ```
 
 Run `/reload` in Pi. Use `/codex` to sign in or add accounts. Browser and device-code authentication use Pi's built-in OpenAI OAuth implementation. Select a normal `openai-codex` model through `/model`; no special routing model is required.

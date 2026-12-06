@@ -3,7 +3,7 @@
  *
  * Footer: a bar colored by what fills the context window, for example
  *
- *   ctx ███████░░░░░░░░░░░░▒ 31% 62K/200K  ●system ●chat ●output
+ *   ctx ███████░░░░░░░░░░░░▒ 31% 62K/200K  ● system ● chat ● output
  *
  * system = system prompt, tools, memory files, and skills; chat = messages;
  * output = tool results. Past 60% it also shows the room left before Pi's
@@ -150,7 +150,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		const legend = groupOrder
 			.filter((g) => (totals.get(g) ?? 0) > 0)
-			.map((g) => `${fg(GROUP_COLORS[g], "●")}${fg("dim", g)}`)
+			.map((g) => `${fg(GROUP_COLORS[g], "●")} ${fg("dim", g)}`)
 			.join(" ");
 		return `${fg("dim", "ctx")} ${bar} ${fg(tone, label)}  ${legend}`;
 	}

@@ -72,6 +72,8 @@ export interface Policy {
 	caseInsensitive: boolean;
 	env: Record<string, string | undefined>;
 	invalidPatterns: string[];
+	/** Compiled once per policy, one per secret path. */
+	secretMatchers: { secret: string; regex: RegExp }[];
 }
 
 // --- Defaults ---
@@ -176,7 +178,7 @@ export function createPolicy(options: PolicyOptions): Policy {
 		});
 	const invalidPatterns: string[] = [];
 
-	return {
+	const policy: Policy = {
 		home,
 		projectRoots,
 		tempRoots,
@@ -192,7 +194,10 @@ export function createPolicy(options: PolicyOptions): Policy {
 		caseInsensitive,
 		env: { ...process.env, ...(options.env ?? {}) },
 		invalidPatterns,
+		secretMatchers: [],
 	};
+	policy.secretMatchers = policy.secretPaths.map((secret) => secretMatcher(policy, secret));
+	return policy;
 }
 
 // --- Path helpers ---
@@ -767,19 +772,23 @@ function escapeRegex(text: string): string {
 }
 
 /** Checks on the raw text: fork bombs, custom patterns, and secret paths in any spelling. */
+/** One regex per secret path, built once per policy. It matches the path and its ~, $HOME and ${HOME} spellings. */
+function secretMatcher(policy: Policy, secret: string): { secret: string; regex: RegExp } {
+	const spellings = [secret];
+	if (within(policy, secret, policy.home)) {
+		const rest = secret.slice(policy.home.length);
+		spellings.push(`~${rest}`, `$HOME${rest}`, `\${HOME}${rest}`);
+	}
+	const flags = policy.caseInsensitive ? "i" : "";
+	return { secret, regex: new RegExp(`(?:${spellings.map(escapeRegex).join("|")})(?=$|[/\\s'"\`;|&)<>:,])`, flags) };
+}
+
 function rawChecks(policy: Policy, command: string, out: Analysis) {
 	if (/:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:\s*&/.test(command)) out.block("fork-bomb", "fork bomb", true);
 	for (const p of policy.blockPatterns) if (p.regex.test(command)) out.block("custom-block", p.description);
 	for (const p of policy.askPatterns) if (p.regex.test(command)) out.ask("custom-ask", p.description);
 
-	const flags = policy.caseInsensitive ? "i" : "";
-	for (const secret of policy.secretPaths) {
-		const spellings = [secret];
-		if (within(policy, secret, policy.home)) {
-			const rest = secret.slice(policy.home.length);
-			spellings.push(`~${rest}`, `$HOME${rest}`, `\${HOME}${rest}`);
-		}
-		const regex = new RegExp(`(?:${spellings.map(escapeRegex).join("|")})(?=$|[/\\s'"\`;|&)<>:,])`, flags);
+	for (const { secret, regex } of policy.secretMatchers) {
 		if (regex.test(command)) {
 			out.block("secret-path", `secret path ${displayPath(policy, secret)}`);
 			out.readOnly = false;
