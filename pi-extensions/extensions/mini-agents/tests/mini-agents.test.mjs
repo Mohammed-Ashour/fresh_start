@@ -51,7 +51,7 @@ function fixture() { return mkdtempSync(join(temporary, "case-")); }
  * serves before it starts failing. A purpose containing `GATE-<name>` holds its
  * response until `open("<name>")`, so tests can control finishing order.
  */
-async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], failAfter = {}, confidence = {} } = {}) {
+async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], failAfter = {}, confidence = {}, outputPrice = 0 } = {}) {
   const requests = [];
   const gates = new Map();
   const gate = (name) => {
@@ -69,7 +69,8 @@ async function modelServer(mode = "success", { extraModel = false, ladder = fals
     requests.push(parsed);
     const gated = /GATE-([\w-]+)/.exec(body);
     if (gated) await gate(gated[1]).promise;
-    if (mode === "hang") return;
+    // `partial`: the first response has text and a tool call, then every later response hangs.
+    if (mode === "hang" || (mode === "partial" && requests.length > 1)) return;
     const served = requests.filter((request) => request.model === parsed.model).length;
     const worn = failAfter[parsed.model] !== undefined && served > failAfter[parsed.model];
     if (mode === "error" || fail.includes(parsed.model) || worn) { response.writeHead(400); response.end("fixture failure"); return; }
@@ -78,7 +79,11 @@ async function modelServer(mode = "success", { extraModel = false, ladder = fals
       id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture",
       choices: [{ index: 0, delta, finish_reason }], ...(usage ? { usage } : {}),
     })}\n\n`;
-    if (mode === "external" && requests.length === 1) {
+    if (mode === "partial" && requests.length === 1) {
+      response.write(chunk({ role: "assistant", content: "Partial finding.", tool_calls: [{ index: 0, id: "partial-ls", type: "function",
+        function: { name: "ls", arguments: "{}" } }] }));
+      response.write(chunk({}, "tool_calls", { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 }));
+    } else if (mode === "external" && requests.length === 1) {
       response.write(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "external-call", type: "function",
         function: { name: "fixture_mcp", arguments: "{}" } }] }));
       response.write(chunk({}, "tool_calls"));
@@ -112,7 +117,7 @@ async function modelServer(mode = "success", { extraModel = false, ladder = fals
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "test",
     models: [{
       id: "fixture", name: "Fixture", reasoning: false, input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000,
+      cost: { input: 0, output: outputPrice, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000,
     // With a priced sibling, the free fixture is a free tier that routing skips.
     }, ...(extraModel ? [{
       id: "fixture-pro", name: "Fixture Pro", reasoning: true, input: ["text"],
@@ -1644,4 +1649,197 @@ test("answers handle CRLF paragraphs, open code fences and bare confidence lines
   const fenced = extension.boundedSummary(`Intro\n\`\`\`js\n${"x = 1\n".repeat(400)}`, "/p", 300);
   assert.match(fenced, /\n```\n…full report: \/p$/);
   assert.equal((fenced.match(/^```/gm) ?? []).length, 2);
+});
+
+test("preset fills defaults, explicit fields override, and a preset tier forces routing only", async () => {
+  const service = await modelServer("success", { ladder: true });
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  try {
+    const explore = await manage(h, { action: "start", name: "finder", purpose: "list the files in src", preset: "explore" });
+    assert.deepEqual([explore.preset, explore.tier, explore.options.readOnly], ["explore", "fast", true]);
+    await waitFor(() => h.reports.length === 1);
+    // A strong preset forces the strong tier even for a purpose that routes fast.
+    const reviewed = await manage(h, { action: "start", name: "quick", purpose: "list the files in src", preset: "review" });
+    assert.deepEqual([reviewed.tier, reviewed.thinking, reviewed.model], ["strong", "high", "mini-fixture/fixture-max"]);
+    await waitFor(() => h.reports.length === 2);
+    // An explicit field wins over the preset; the preset tier still applies to what remains.
+    const overridden = await manage(h, { action: "start", name: "reader", purpose: "inspect the parser", preset: "review", readOnly: true });
+    assert.equal(overridden.options.readOnly, true);
+    await waitFor(() => h.reports.length === 3);
+    // An explicit model wins over the preset tier.
+    const pinned = await manage(h, { action: "start", name: "pinned", purpose: "list the files in src", preset: "review", model: "mini-fixture/fixture" });
+    assert.deepEqual([pinned.model, pinned.tier], ["mini-fixture/fixture", undefined]);
+    await waitFor(() => h.reports.length === 4);
+    // A saved model also beats the preset tier.
+    writeFileSync(settingsPath, JSON.stringify({ model: "mini-fixture/fixture-lite" }));
+    const saved = await manage(h, { action: "start", name: "saved", purpose: "list the files in src", preset: "review" });
+    assert.deepEqual([saved.model, saved.tier], ["mini-fixture/fixture-lite", undefined]);
+    await waitFor(() => h.reports.length === 5);
+    // The preset's instructions reach the child's prompt (request 1 is the review agent).
+    assert.match(JSON.stringify(service.requests[1]), /Preset instructions: Order findings by severity/);
+  } finally { await h.close(); }
+});
+
+test("a user preset overrides the built-in, bad entries warn once and never break a start", async () => {
+  const service = await modelServer("success", { ladder: true });
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({ presets: {
+    review: { tier: "fast", readOnly: true }, broken: { tier: "huge" }, "bad name": {}, plain: "text",
+  } }));
+  try {
+    const started = await manage(h, { action: "start", name: "mine", purpose: "inspect the parser", preset: "review" });
+    assert.equal(started.tier, "fast", "the user's review replaces the built-in tier");
+    await waitFor(() => h.reports.length === 1);
+    const warnings = h.notifications.filter((item) => item.level === "warning").map((item) => item.message);
+    assert.equal(warnings.filter((message) => /preset "broken" ignored: tier must be/.test(message)).length, 1);
+    assert.equal(warnings.filter((message) => /preset "bad name" ignored/.test(message)).length, 1);
+    assert.equal(warnings.filter((message) => /preset "plain" ignored: it must be an object/.test(message)).length, 1);
+    await manage(h, { action: "start", name: "again", purpose: "inspect the parser", preset: "explore" });
+    assert.equal(h.notifications.filter((item) => /preset "broken"/.test(item.message)).length, 1, "a bad entry warns once");
+    await waitFor(() => h.reports.length === 2);
+  } finally { await h.close(); }
+});
+
+test("--preset selects a preset in the command, and presets lists built-in and user presets", async () => {
+  const service = await modelServer("success", { ladder: true });
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({ presets: { mine: { readOnly: true, limits: { maxCost: 3 } } } }));
+  try {
+    await command(h, "--preset explore finder: list the files in src");
+    const [run] = await manage(h, { action: "list" });
+    assert.deepEqual([run.preset, run.tier, run.options.readOnly], ["explore", "fast", true]);
+    await waitFor(() => h.reports.length === 1);
+    await command(h, "--preset nope x: inspect");
+    assert.match(h.notifications.at(-1).message, /Unknown preset nope/);
+    await command(h, "presets");
+    const listing = h.notifications.at(-1).message.split("\n");
+    assert.ok(listing.includes("review · built-in · read-only · strong tier"));
+    assert.ok(listing.includes("tests · built-in · writer · default tier · tools read,edit,write,bash"));
+    assert.ok(listing.includes("mine · user · read-only · maxCost 3"));
+    assert.equal(listing.length, 5);
+    // The tool lists the presets known when it loaded; a settings change shows after /reload.
+    assert.match(h.registeredTools.get("mini_agents").description, /Presets: review, research, explore, tests\./);
+  } finally { await h.close(); }
+});
+
+test("a manual writer preset from the command asks first and keeps the writer and its tools", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service, { manualStartup: true });
+  try {
+    await command(h, "--preset tests fixer: run the parser suite");
+    const [run] = await manage(h, { action: "list" });
+    assert.equal(run.preset, "tests");
+    assert.equal(run.options.readOnly, false);
+    assert.deepEqual(run.options.tools, ["read", "edit", "write", "bash"]);
+    await command(h, "stop 1");
+  } finally { await h.close(); }
+});
+
+test("a cost limit stops the run after the response that reaches it, keeps the output and ends done", async () => {
+  const service = await modelServer("partial", { outputPrice: 1_000_000 });
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "costly", purpose: "Inspect the parser", limits: { maxCost: 10 } });
+    await waitFor(() => h.reports.length === 1);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.note, "stopped at limit: cost $10");
+    assert.equal(status.summary, "Partial finding.");
+    assert.equal(service.requests.length, 1, "the next response never starts");
+    assert.match(h.reports[0].content, /^✓ #1 costly · .*stopped at limit: cost \$10/);
+    assert.match(h.reports[0].content, /Partial finding\./);
+  } finally { await h.close(); }
+});
+
+test("an output token limit stops the run and keeps the answer in the widget and status", async () => {
+  const service = await modelServer("partial");
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "wordy", purpose: "Inspect the parser", limits: { maxOutputTokens: 50 } });
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: started.id })).state, "done");
+    assert.equal(service.requests.length, 1);
+    const widget = h.widgets.filter(Boolean).at(-1)({}, { fg: (_color, text) => text }).render(160);
+    assert.match(widget.join("\n"), /⏹ limit/);
+  } finally { await h.close(); }
+});
+
+test("a minutes limit stops a running agent after its output, keeping that output", async () => {
+  const service = await modelServer("partial");
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "slow", purpose: "Inspect the parser", limits: { maxMinutes: 0.02 } });
+    const waited = await manage(h, { action: "wait", ids: [started.id], timeoutSeconds: 30 });
+    assert.equal(waited.outcome, "done");
+    assert.equal(waited.agents[0].state, "done");
+    assert.equal(waited.agents[0].note, "stopped at limit: minutes 0.02");
+    assert.equal(waited.agents[0].summary, "Partial finding.");
+    assert.equal(service.requests.length, 2);
+  } finally { await h.close(); }
+});
+
+test("a minutes limit with no answer ends failed with the reason, and a limit stop is never retried", async () => {
+  const service = await modelServer("hang", { ladder: true });
+  const h = commandHarness(service);
+  try {
+    // Routed to the fast tier, so a failure would normally escalate to a stronger model.
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src", limits: { maxMinutes: 0.02 } });
+    assert.equal(started.tier, "fast");
+    const waited = await manage(h, { action: "wait", ids: [started.id], timeoutSeconds: 30 });
+    assert.equal(waited.agents[0].state, "failed");
+    assert.equal(waited.agents[0].summary, "stopped at limit: minutes 0.02");
+    assert.equal(waited.agents[0].escalatedFrom, undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite"]);
+    assert.match(h.reports[0].content, /^✗ #1 lookup .*stopped at limit: minutes 0.02/);
+  } finally { await h.close(); }
+});
+
+test("global limits apply to every start, and a call's limit overrides them", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({ limits: { maxOutputTokens: 50 } }));
+  try {
+    const capped = await manage(h, { action: "start", name: "global", purpose: "Inspect the parser" });
+    await waitFor(() => h.reports.length === 1);
+    assert.equal((await manage(h, { action: "status", id: capped.id })).note, "stopped at limit: output tokens 50");
+    const loose = await manage(h, { action: "start", name: "loose", purpose: "Inspect the parser", limits: { maxOutputTokens: 1000 } });
+    await waitFor(() => h.reports.length === 2);
+    const status = await manage(h, { action: "status", id: loose.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.note, undefined);
+  } finally { await h.close(); }
+});
+
+test("maxMinutes never raises the run limit: the 30-minute cap still cancels", async () => {
+  const previous = process.env.MINI_AGENTS_RUN_LIMIT_MS;
+  process.env.MINI_AGENTS_RUN_LIMIT_MS = "1200";
+  const service = await modelServer("hang");
+  const h = commandHarness(service);
+  try {
+    const started = await manage(h, { action: "start", name: "capped", purpose: "Inspect", limits: { maxMinutes: 999 } });
+    const waited = await manage(h, { action: "wait", ids: [started.id], timeoutSeconds: 30 });
+    assert.equal(waited.agents[0].state, "cancelled");
+    assert.equal(waited.agents[0].note, undefined);
+  } finally {
+    await h.close();
+    if (previous === undefined) delete process.env.MINI_AGENTS_RUN_LIMIT_MS;
+    else process.env.MINI_AGENTS_RUN_LIMIT_MS = previous;
+  }
+});
+
+test("preset names and limit stops show in the widget and the completion header, width-safe", () => {
+  const line = extension.agentLine(agentView({ name: "lookup", preset: "explore", limit: "cost $1", state: "done", activity: "Finished" }), 200, plain);
+  assert.match(line, /#2 lookup \[explore\]/);
+  assert.match(line, /⏹ limit/);
+  const narrow = extension.agentLine(agentView({ preset: "a-long-user-preset-name" }), 40, plain);
+  assert.ok(visibleWidth(narrow) <= 40);
+  assert.equal(extension.agentLine(agentView({ preset: "a-long-user-preset-name" }), 200, plain).includes("a-long-user-preset-name"), false, "the preset tag is shortened");
+  assert.equal(extension.completionLine(agentView({ state: "done", preset: "tests", limit: "minutes 5", tokens: 0, cost: 0 })),
+    "✓ #2 review [tests] · 1m12s · gpt-6.2-sol · stopped at limit: minutes 5");
+  assert.equal(extension.agentLine(agentView(), 200, plain).includes("["), false, "no preset, no tag");
 });

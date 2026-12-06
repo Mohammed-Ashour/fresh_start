@@ -21,6 +21,7 @@ import {
 
 import { readGithubData, readGithubPr, readPrFile, type PrSnapshot } from "./github.ts";
 import { alwaysDenied, keyOf, matchesAny, nextTier, parseSettings, pickModel, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
+import { limitHit, parseLimits, parsePresets, presetLines, resolveStart, type Limits, type PresetSet } from "./presets.ts";
 
 type State = "starting" | "running" | "done" | "failed" | "cancelled";
 export type Confidence = "high" | "medium" | "low";
@@ -40,6 +41,10 @@ interface ChildResources extends AgentOptions {
   parent?: ExtensionToolContext;
   settings?: Settings;
   workspace?: string;
+  /** Cost and output-token caps, checked after each response. */
+  limits?: Limits;
+  /** Stops the run at a limit, labelled with the limit it reached. */
+  onLimit?: (label: string) => void;
 }
 export interface Job {
   name: string;
@@ -55,6 +60,8 @@ export interface Job {
   cost: number;
   /** Stated by the child's last line, `Confidence: high|medium|low`. Set when the run finishes. */
   confidence?: Confidence;
+  /** The limit that stopped the run, e.g. `cost $0.5`. Set once; a limit-stopped run never resumes. */
+  limit?: string;
   session?: AgentSession;
   question?: { text: string; answer: (text: string) => void };
 }
@@ -68,6 +75,9 @@ interface Run {
   fromModel: boolean;
   /** Model of the first attempt when this run was escalated to a stronger one. At most one escalation. */
   escalatedFrom?: string;
+  /** Preset the run was started with, if any. */
+  preset?: string;
+  limits: Limits;
   /** True once the run's final state is recorded, after any escalation. Waiters use this, not the state. */
   settled: boolean;
   /** Pending `wait` calls covering this run. Read before it settles to choose the completion notice. */
@@ -173,7 +183,7 @@ export function formatCost(cost: number): string {
 export interface AgentView {
   id: number; name: string; state: State; activity: string; question?: string;
   model: string; tier?: Tier; thinking: ThinkingLevel; elapsedMs: number; tokens: number; cost: number;
-  confidence?: Confidence; escalatedFrom?: string;
+  confidence?: Confidence; escalatedFrom?: string; preset?: string; limit?: string;
 }
 const CONFIDENCE_COLOR: Record<Confidence, ThemeColor> = { high: "success", medium: "warning", low: "error" };
 
@@ -226,6 +236,14 @@ export function elapsed(ms: number): string {
 export function addLog(job: Job, entry: string): void {
   job.log.push(entry);
   if (job.log.length > LOG_LIMIT) job.log.splice(0, job.log.length - LOG_LIMIT);
+}
+
+/** A limit stop keeps the answer: done with the note when there is output, otherwise failed with the same reason. */
+export function settleLimit(job: Job): void {
+  const note = `stopped at limit: ${job.limit}`;
+  job.state = job.output.trim() ? "done" : "failed";
+  job.activity = note;
+  addLog(job, `⏹ ${note}`);
 }
 
 /** Longest child answer the parent sees. The full report stays on disk. */
@@ -286,7 +304,7 @@ function agentView(run: Run, now: number): AgentView {
     activity: progressText(run.job.activity), question: run.job.question ? progressText(run.job.question.text) : undefined,
     model: run.model.id, tier: run.tier, thinking: run.thinking,
     elapsedMs: (run.ended ?? now) - run.started, tokens: run.job.tokens, cost: run.job.cost,
-    confidence: run.job.confidence, escalatedFrom: run.escalatedFrom,
+    confidence: run.job.confidence, escalatedFrom: run.escalatedFrom, preset: run.preset, limit: run.job.limit,
   };
 }
 
@@ -301,8 +319,9 @@ export function agentLine(view: AgentView, width: number, paint: Paint): string 
   const glyphColor: ThemeColor = view.question ? "warning" : STATE_COLOR[view.state];
   const sep = paint("dim", " · ");
   const model = view.escalatedFrom ? `↻ ${view.model}` : view.model;
+  const preset = view.preset ? paint("muted", ` [${truncateToWidth(view.preset, 12)}]`) : "";
   const parts = [
-    `${paint(glyphColor, glyph)} ${paint("accent", `#${view.id}`)} ${truncateToWidth(view.name, 24)}`,
+    `${paint(glyphColor, glyph)} ${paint("accent", `#${view.id}`)} ${truncateToWidth(view.name, 24)}${preset}`,
     paint(view.tier ? TIER_COLOR[view.tier] : "muted", model),
     paint(THINKING_COLOR[view.thinking], view.thinking),
     paint("muted", elapsed(view.elapsedMs)),
@@ -310,6 +329,7 @@ export function agentLine(view: AgentView, width: number, paint: Paint): string 
   if (view.tokens > 0) parts.push(paint("muted", tokenLabel(view.tokens)));
   const cost = formatCost(view.cost);
   if (cost) parts.push(paint("muted", cost));
+  if (view.limit) parts.push(paint("warning", "⏹ limit"));
   if (view.confidence) parts.push(paint(CONFIDENCE_COLOR[view.confidence], `confidence ${view.confidence}`));
   let line = parts.join(sep);
   const room = width - visibleWidth(line) - visibleWidth(" · ");
@@ -345,13 +365,14 @@ export function totalLine(count: number, tokens: number, cost: number, width: nu
 /** The header that leads the completion notice. Plain text, no colors. */
 export function completionLine(view: AgentView): string {
   const glyph = view.state === "done" ? "✓" : view.state === "failed" ? "✗" : "■";
-  const parts = [`${glyph} #${view.id} ${view.name}`, elapsed(view.elapsedMs)];
+  const parts = [`${glyph} #${view.id} ${view.name}${view.preset ? ` [${view.preset}]` : ""}`, elapsed(view.elapsedMs)];
   if (view.tokens > 0) parts.push(tokenLabel(view.tokens));
   const cost = formatCost(view.cost);
   if (cost) parts.push(cost);
   parts.push(view.model);
   if (view.confidence) parts.push(`confidence ${view.confidence}`);
   if (view.escalatedFrom) parts.push(`escalated from ${view.escalatedFrom}`);
+  if (view.limit) parts.push(`stopped at limit: ${view.limit}`);
   return parts.join(" · ");
 }
 
@@ -731,7 +752,11 @@ export async function runJob(
         } else if (update.type === "thinking_delta") job.activity = "Thinking";
       }
       if (event.type === "message_end") {
-        if (event.message.role === "assistant") addUsage(job, event.message.usage);
+        if (event.message.role === "assistant") {
+          addUsage(job, event.message.usage);
+          const hit = limitHit(job, resources.limits);
+          if (hit) resources.onLimit?.(hit);
+        }
         if (job.draft) {
           for (const line of job.draft.split("\n")) addLog(job, `│ ${line}`);
           job.draft = "";
@@ -765,7 +790,8 @@ export async function runJob(
     job.state = signal.aborted ? "cancelled" : "failed";
     job.activity = signal.aborted ? progressText(String(signal.reason || "Cancelled")) :
       progressText(error instanceof Error ? error.message : String(error));
-    addLog(job, `${ICON[job.state]} ${job.state}: ${job.activity}`);
+    // A limit stop is settled by the caller, which logs it.
+    if (!job.limit) addLog(job, `${ICON[job.state]} ${job.state}: ${job.activity}`);
   } finally {
     unsubscribe?.();
     signal.removeEventListener("abort", cancel);
@@ -841,20 +867,26 @@ export default function miniAgents(pi: ExtensionAPI): void {
 
   const active = (run: Run): boolean => isLive(run.job.state);
   const summary = (run: Run) => ({
-    id: run.id, name: run.job.name, purpose: run.task, state: run.job.state,
+    id: run.id, name: run.job.name, purpose: run.task, state: run.job.state, preset: run.preset,
     activity: run.job.activity, model: run.modelId, tier: run.tier, thinking: run.thinking, options: run.options, cwd: run.cwd,
     tokens: run.job.tokens, cost: Math.round(run.job.cost * 1e4) / 1e4,
-    confidence: run.job.confidence, escalatedFrom: run.escalatedFrom,
+    confidence: run.job.confidence, escalatedFrom: run.escalatedFrom, note: noteOf(run),
     question: run.job.question?.text, reportPath: join(run.directory, "results.md"),
   });
+  /** Why a run ended early or kept a first answer: a limit stop, a failed retry, or both. */
+  function noteOf(run: Run): string | undefined {
+    const notes = [run.job.limit ? `stopped at limit: ${run.job.limit}` : undefined, run.retryFailure].filter(Boolean);
+    return notes.length ? notes.join(" · ") : undefined;
+  }
   /** The parent's compact view of a run in `wait` results: state, cost, confidence and a bounded answer. */
   function briefView(run: Run) {
+    const note = noteOf(run);
     return {
-      id: run.id, name: run.job.name, state: run.job.state, model: run.modelId, tier: run.tier,
+      id: run.id, name: run.job.name, state: run.job.state, model: run.modelId, tier: run.tier, preset: run.preset,
       escalatedFrom: run.escalatedFrom, tokens: run.job.tokens, cost: Math.round(run.job.cost * 1e4) / 1e4,
       confidence: run.job.confidence, summary: answerOf(run), question: run.job.question?.text,
       activity: active(run) ? progressText(run.job.activity) : undefined, reportPath: join(run.directory, "results.md"),
-      ...(run.retryFailure ? { note: run.retryFailure } : {}),
+      ...(note ? { note } : {}),
     };
   }
   function find(id?: number): Run {
@@ -945,11 +977,23 @@ export default function miniAgents(pi: ExtensionAPI): void {
     } catch (error) {
       run.job.state = run.controller.signal.aborted ? "cancelled" : "failed";
       run.job.activity = progressText(String(run.controller.signal.aborted ? run.controller.signal.reason : error));
-      addLog(run.job, run.job.activity);
+      if (!run.job.limit) addLog(run.job, run.job.activity);
       run.job.session?.dispose();
       run.job.session = undefined;
     }
+    if (run.job.limit) settleLimit(run.job);
     run.job.confidence = run.job.state === "done" ? parseConfidence(run.job.output) : undefined;
+  }
+
+  /**
+   * Stops a live run at a limit. The run is aborted like a cancel, so its session closes and its
+   * answer so far is kept. Only the first limit counts, and a finished run is never changed.
+   */
+  function stopAtLimit(run: Run, label: string): void {
+    if (run.job.limit || !active(run)) return;
+    run.job.limit = label;
+    run.controller.abort(`stopped at limit: ${label}`);
+    refresh();
   }
 
   /**
@@ -958,7 +1002,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
    * confidence. Never from strong, with under five minutes of its limit left, or while the session closes.
    */
   function escalationRoute(run: Run): { model: Model<Api>; tier: Tier; thinking: ThinkingLevel } | undefined {
-    if (shuttingDown || !run.tier || run.options.readOnly === false || run.escalatedFrom || run.messages) return undefined;
+    if (shuttingDown || !run.tier || run.options.readOnly === false || run.escalatedFrom || run.messages || run.job.limit) return undefined;
     if (run.controller.signal.aborted || (run.deadline ?? 0) - Date.now() < RETRY_RESERVE_MS) return undefined;
     const unsure = run.job.state === "done" && run.job.confidence === "low" && run.tier === "fast";
     if (run.job.state !== "failed" && !unsure) return undefined;
@@ -1023,9 +1067,15 @@ export default function miniAgents(pi: ExtensionAPI): void {
   }
 
   async function execute(run: Run, prompt: string): Promise<void> {
-    const limit = runLimitMs();
+    // A preset or call may cap minutes below the run limit. It never raises the limit.
+    const cap = runLimitMs();
+    const minutes = run.limits.maxMinutes === undefined ? undefined : run.limits.maxMinutes * 60_000;
+    const minuteCap = minutes !== undefined && minutes < cap ? minutes : undefined;
+    const limit = minuteCap ?? cap;
     run.deadline = Date.now() + limit;
-    const timer = setTimeout(() => run.controller.abort("Run limit reached"), limit);
+    const timer = setTimeout(() => minuteCap !== undefined
+      ? stopAtLimit(run, `minutes ${run.limits.maxMinutes}`)
+      : run.controller.abort("Run limit reached"), limit);
     let awaited = false;
     try {
       await attempt(run, prompt);
@@ -1038,11 +1088,12 @@ export default function miniAgents(pi: ExtensionAPI): void {
       markSettled(run);
     }
     const reportPath = join(run.directory, "results.md");
+    const note = noteOf(run);
     const report = formatReport(`Mini-agent #${run.id} · ${run.job.name} · ${run.modelId}`, run.task, [run.job], [
       `launch directory \`${run.cwd}\``, `report \`${reportPath}\``, `log \`${join(run.directory, "agent.log")}\``,
       ...(run.resources.conversation ? ["with conversation context"] : []),
       ...(run.escalatedFrom ? [`escalated from ${run.escalatedFrom}`] : []),
-      ...(run.retryFailure ? [run.retryFailure] : []),
+      ...(note ? [note] : []),
     ]);
     writeFileSync(join(run.directory, "agent.log"), `${jobLog(run.job).join("\n")}\n`, { mode: 0o600 });
     writeFileSync(reportPath, report, { mode: 0o600 });
@@ -1054,9 +1105,8 @@ export default function miniAgents(pi: ExtensionAPI): void {
     const content = awaited ? `${header}\n\nReport: ${reportPath}` : (() => {
       // The parent gets a bounded brief. The full report stays in results.md.
       const status = run.job.state === "done" ? "" : `**${run.job.state}:** ${run.job.activity}\n\n`;
-      const note = run.retryFailure ? `${run.retryFailure}\n\n` : "";
       const answer = (run.job.output.trim() && boundedSummary(run.job.output, reportPath)) || NO_OUTPUT;
-      return `${header}\n\n${note}${status}${answer}`;
+      return `${header}\n\n${note ? `${note}\n\n` : ""}${status}${answer}`;
     })();
     pi.sendMessage({ customType: "mini-agents-results", content, display: true,
       details: { ...summary(run), reportPath } }, { triggerTurn: false });
@@ -1100,12 +1150,28 @@ export default function miniAgents(pi: ExtensionAPI): void {
     }
   }
 
-  interface StartOptions extends AgentOptions { name: string; purpose: string; model?: string; context?: boolean }
+  interface StartOptions extends AgentOptions { name: string; purpose: string; model?: string; context?: boolean; preset?: string; limits?: Limits }
   /** A start that passed every check. Nothing has been registered yet. */
   interface Prepared {
-    name: string; purpose: string; cwd: string; model: Model<Api>; tier?: Tier; thinking: ThinkingLevel;
+    name: string; purpose: string; prompt: string; cwd: string; model: Model<Api>; tier?: Tier; thinking: ThinkingLevel;
     options: AgentOptions; conversation?: string; parent?: ExtensionToolContext; manual: boolean; ctx: ExtensionContext;
+    preset?: string; limits: Limits;
   }
+  /** Presets and global limits, re-read on each start. Bad entries are reported once per session. */
+  const warned = new Set<string>();
+  function presetConfig(): { set: PresetSet; limits: Limits } {
+    let raw: unknown;
+    try { raw = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined; } catch { raw = undefined; }
+    const set = parsePresets(raw);
+    const limits = raw && typeof raw === "object" && !Array.isArray(raw) ? parseLimits(Reflect.get(raw, "limits")) : {};
+    for (const warning of set.warnings) {
+      if (warned.has(warning) || !uiContext) continue;
+      warned.add(warning);
+      uiContext.ui.notify(`mini-agents: ${warning}`, "warning");
+    }
+    return { set, limits };
+  }
+  const webInstalled = (): boolean => existsSync(join(getAgentDir(), "npm/node_modules/pi-web-access/dist/index.js"));
   /**
    * Every check a start needs, with no run created. Throws on the first problem, so a batch of
    * starts can validate all entries before any one of them is launched.
@@ -1115,23 +1181,27 @@ export default function miniAgents(pi: ExtensionAPI): void {
     const name = Array.from(progressText(params.name)).slice(0, 80).join("");
     const purpose = params.purpose.trim();
     if (!name || !purpose) throw new Error("An agent needs a name and purpose.");
-    if (params.readOnly === false) {
+    const config = presetConfig();
+    // Explicit call fields win over the preset; the preset wins over the default.
+    const resolved = resolveStart({ preset: params.preset, readOnly: params.readOnly, web: params.web, tools: params.tools, model: params.model, limits: params.limits },
+      config.set.presets, webInstalled(), config.limits);
+    if (resolved.readOnly === false) {
       ensureWriterAvailable();
       if (!parent && !manual) throw new Error("Writable execution needs a checked parent tool context.");
-    } else if (params.tools) throw new Error("tools selects parent capabilities and requires readOnly: false.");
-    if (params.web && !existsSync(join(getAgentDir(), "npm/node_modules/pi-web-access/dist/index.js"))) {
+    } else if (resolved.tools) throw new Error("tools selects parent capabilities and requires readOnly: false.");
+    if (resolved.web && !webInstalled()) {
       throw new Error("Research needs pi-web-access. Install with: pi install npm:pi-web-access");
     }
     const available = ctx.modelRegistry.getAvailable();
-    // Precedence: explicit model > saved default > purpose routing > parent model > first available.
+    // Precedence: explicit model (a preset's model counts) > saved default > purpose routing > parent model > first available.
     // A broken settings file must not stop agents: warn and ignore the saved model.
     let savedModel: string | undefined;
     try { savedModel = readDefaults(configPath).model; } catch (error) {
       uiContext?.ui.notify(`mini-agents: ignoring ${configPath}: ${error instanceof Error ? error.message : String(error)}`, "warning");
     }
-    const modelId = params.model || savedModel;
+    const modelId = resolved.model || savedModel;
     const conversation = params.context ? conversationText(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages) : undefined;
-    const routed = modelId ? undefined : routeByPurpose(purpose, available, ctx.model, conversation);
+    const routed = modelId ? undefined : routeByPurpose(purpose, available, ctx.model, conversation, resolved.tier);
     let model = modelId ? available.find((candidate) => `${candidate.provider}/${candidate.id}` === modelId) : routed?.model || ctx.model || available[0];
     // Sonnet 5.5 is never used, whichever way it was chosen.
     if (model && alwaysDenied(model)) {
@@ -1140,9 +1210,10 @@ export default function miniAgents(pi: ExtensionAPI): void {
     }
     if (!model) throw new Error(`Model ${modelId || "default"} is unavailable. Use /mini-agents model or specify an available model.`);
     return {
-      name, purpose, cwd: ctx.cwd, model, tier: routed?.tier, thinking: routed?.thinking || ctx.thinkingLevel || "medium",
-      options: { readOnly: params.readOnly !== false, web: !!params.web, pr: !!params.pr, tools: params.tools },
-      conversation, parent, manual, ctx,
+      name, purpose, prompt: resolved.instructions ? `${purpose}\n\nPreset instructions: ${resolved.instructions}` : purpose,
+      cwd: ctx.cwd, model, tier: routed?.tier, thinking: routed?.thinking || ctx.thinkingLevel || "medium",
+      options: { readOnly: resolved.readOnly, web: resolved.web, pr: !!params.pr, tools: resolved.tools },
+      conversation, parent, manual, ctx, preset: resolved.preset, limits: resolved.limits,
     };
   }
   /** A new run directory under the agent directory. Callers create all of them before launching any run. */
@@ -1152,12 +1223,13 @@ export default function miniAgents(pi: ExtensionAPI): void {
   }
   /** Registers and starts a prepared run. Synchronous up to the first await, so callers can launch several in a row. */
   function launchRun(plan: Prepared, fromModel: boolean, directory = makeRunDirectory()): Run {
-    const { name, purpose, ctx, parent, manual, cwd } = plan;
+    const { name, purpose, prompt, ctx, parent, manual, cwd } = plan;
     const run: Run = {
       id: nextId++, task: purpose, cwd, job: makeJob(name, purpose), model: plan.model, modelId: keyOf(plan.model),
       tier: plan.tier, thinking: plan.thinking, fromModel, settled: false, awaiters: 0, messages: 0,
-      options: plan.options,
-      resources: { parent, skills, conversation: plan.conversation, thinkingLevel: plan.thinking, settings: pi.getSettings() },
+      preset: plan.preset, limits: plan.limits, options: plan.options,
+      resources: { parent, skills, conversation: plan.conversation, thinkingLevel: plan.thinking, settings: pi.getSettings(),
+        limits: plan.limits, onLimit: (label) => stopAtLimit(run, label) },
       context: ctx, directory,
       started: Date.now(), controller: new AbortController(),
     };
@@ -1181,11 +1253,11 @@ export default function miniAgents(pi: ExtensionAPI): void {
         try { run.resources.parent = await requestParent(run); }
         catch (error) {
           run.controller.abort(String(error));
-          return execute(run, purpose);
+          return execute(run, prompt);
         }
       }
       run.resources.workspace = await workspace;
-      return execute(run, purpose);
+      return execute(run, prompt);
     })().catch((error) => {
       run.job.state = "failed"; run.job.activity = progressText(String(error));
       if (!shuttingDown) ctx.ui.notify(run.job.activity, "error");
@@ -1301,9 +1373,20 @@ export default function miniAgents(pi: ExtensionAPI): void {
     });
   }
 
+  // Presets are listed by name when the tool loads. A settings change shows after /reload.
+  const presetNames = Object.keys(presetConfig().set.presets).join(", ");
+  const limitsSchema = Type.Object({
+    maxCost: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "USD; stops the agent once reached, after a response" })),
+    maxOutputTokens: Type.Optional(Type.Integer({ minimum: 1, description: "output tokens; stops after the response that reaches it" })),
+    maxMinutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "minutes; capped at the 30-minute run limit" })),
+  });
+  const presetFields = {
+    preset: Type.Optional(Type.String({ minLength: 1, description: `start: preset defaults, explicit fields win. Built-in and user presets: ${presetNames}` })),
+    limits: Type.Optional(limitsSchema),
+  };
   pi.registerTool({
     name: START_TOOL, label: "Mini-agents", exposure: "model-only",
-    description: "Background mini-agents for side research, reviews and broad searches, which keeps your own context small. To run several at once, start them in one call with agents:[{name,purpose}, ...] (max 6), then call wait with their ids instead of polling status. wait returns each agent's state, confidence and a short answer once all are finished, one asks a question (once per question), or timeoutSeconds (default 300, max 1800) passes; the full reports are in the paths it returns. An unknown ID is reported as state unknown. A wait with no running agents of yours returns outcome none. start also accepts a single name and purpose, with optional readOnly (default true), web, pr, tools, model, context. list, status, message and stop manage agents. A pending question needs a message reply with its agent ID. At most one writable agent runs at a time. Only use token when supplied by /mini-agents for manual startup.",
+    description: `Background mini-agents for side research, reviews and broad searches, which keeps your own context small. Presets: ${presetNames}. To run several at once, start them in one call with agents:[{name,purpose}, ...] (max 6), then call wait with their ids instead of polling status. wait returns each agent's state, confidence and a short answer once all are finished, one asks a question (once per question), or timeoutSeconds (default 300, max 1800) passes; the full reports are in the paths it returns. An unknown ID is reported as state unknown. A wait with no running agents of yours returns outcome none. start also accepts a single name and purpose, with optional readOnly (default true), web, pr, tools, model, context, preset and limits. list, status, message and stop manage agents. A pending question needs a message reply with its agent ID. At most one writable agent runs at a time. Only use token when supplied by /mini-agents for manual startup.`,
     parameters: Type.Object({
       action: StringEnum(["start", "wait", "list", "status", "message", "stop"] as const),
       id: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -1313,12 +1396,14 @@ export default function miniAgents(pi: ExtensionAPI): void {
         name: Type.String({ minLength: 1, maxLength: 80 }), purpose: Type.String({ minLength: 1 }),
         readOnly: Type.Optional(Type.Boolean()), web: Type.Optional(Type.Boolean()), pr: Type.Optional(Type.Boolean()),
         tools: Type.Optional(Type.Array(Type.String())), model: Type.Optional(Type.String()), context: Type.Optional(Type.Boolean()),
+        ...presetFields,
       }), { minItems: 1, maxItems: MAX_BATCH, description: "start: several agents at once, all validated before any starts" })),
       name: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
       purpose: Type.Optional(Type.String({ minLength: 1 })),
       message: Type.Optional(Type.String({ minLength: 1 })),
       readOnly: Type.Optional(Type.Boolean()), web: Type.Optional(Type.Boolean()), pr: Type.Optional(Type.Boolean()),
       tools: Type.Optional(Type.Array(Type.String())), model: Type.Optional(Type.String()), context: Type.Optional(Type.Boolean()),
+      ...presetFields,
       token: Type.Optional(Type.String()),
     }),
     async execute(_id, params, signal, onUpdate, ctx) {
@@ -1409,8 +1494,8 @@ export default function miniAgents(pi: ExtensionAPI): void {
 
   const help = [
     "/mini-agents                 dashboard of all agents (also Alt+M): ↑↓ select · Enter log · m message · r reply · s stop · x stop active",
-    "/mini-agents [--write] [--web] [--pr] [--context] <name>: <purpose>",
-    "/mini-agents list | model | deny [add|remove|clear] <globs> | help",
+    "/mini-agents [--preset <name>] [--write] [--web] [--pr] [--context] <name>: <purpose>",
+    "/mini-agents list | presets | model | deny [add|remove|clear] <globs> | help",
     "/mini-agents peek [id] | peek log [id] | peek close",
     "/mini-agents message <id> <text> | reply <id> <answer>",
     "/mini-agents stop [id|all]",
@@ -1465,7 +1550,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
     description: "Named background agents: dashboard (no args), start, list, peek, message, reply, stop, model, deny, help",
     getArgumentCompletions(prefix) {
       if (/\s/.test(prefix)) return null;
-      const items = ["list", "peek", "message", "reply", "stop", "model", "deny", "help", "--context", "--write", "--web", "--pr"]
+      const items = ["list", "presets", "peek", "message", "reply", "stop", "model", "deny", "help", "--preset", "--context", "--write", "--web", "--pr"]
         .filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value }));
       return items.length ? items : null;
     },
@@ -1478,6 +1563,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
         const [command, ...rest] = args.trim().split(/\s+/);
         if (command === "help") { ctx.ui.notify(help.join("\n"), "info"); return; }
         if (command === "list") { ctx.ui.notify([...runs.values()].map((run) => `#${run.id} ${run.job.name} · ${run.job.state} · ${run.task}${run.job.question ? ` · Question: ${run.job.question.text}` : ""}`).join("\n") || "No mini-agents yet.", "info"); return; }
+        if (command === "presets") { ctx.ui.notify(presetLines(presetConfig().set, webInstalled()).join("\n"), "info"); return; }
         if (command === "model") {
           const models = ctx.modelRegistry.getAvailable();
           const items = [{ value: AUTO_MODEL, label: "auto (by purpose)" }, ...models.filter((model) => !alwaysDenied(model)).map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` }))];
@@ -1505,13 +1591,24 @@ export default function miniAgents(pi: ExtensionAPI): void {
           return;
         }
         const words = args.trim().split(/\s+/);
-        const flags = new Set(words.filter((word) => ["--write", "--web", "--pr", "--context"].includes(word)));
-        const request = words.filter((word) => !flags.has(word)).join(" ");
+        // `--preset <name>` takes the next word; the other flags are single words.
+        let preset: string | undefined;
+        const tokens: string[] = [];
+        for (let index = 0; index < words.length; index++) {
+          if (words[index] !== "--preset") { tokens.push(words[index]!); continue; }
+          preset = words[++index];
+          if (!preset) throw new Error("--preset needs a name. Use /mini-agents presets to list them.");
+        }
+        const flags = new Set(tokens.filter((word) => ["--write", "--web", "--pr", "--context"].includes(word)));
+        const request = tokens.filter((word) => !flags.has(word)).join(" ");
         const separator = request.indexOf(":");
         if (separator < 1) throw new Error("Use <name>: <purpose>, for example tests: check parser coverage.");
-        const params: StartOptions = { name: request.slice(0, separator), purpose: request.slice(separator + 1),
-          readOnly: !flags.has("--write"), web: flags.has("--web"), pr: flags.has("--pr"), context: flags.has("--context") };
-        if (params.readOnly) { await start(params, ctx); return; }
+        // Unset flags leave the choice to the preset, then to the read-only default.
+        const params: StartOptions = { name: request.slice(0, separator), purpose: request.slice(separator + 1), preset,
+          readOnly: flags.has("--write") ? false : undefined, web: flags.has("--web") ? true : undefined,
+          pr: flags.has("--pr"), context: flags.has("--context") };
+        const effective = resolveStart({ preset, readOnly: params.readOnly, web: params.web }, presetConfig().set.presets, webInstalled(), {});
+        if (effective.readOnly) { await start(params, ctx); return; }
         ensureWriterAvailable();
         if (!pi.getActiveTools().includes(START_TOOL)) throw new Error(`Enable ${START_TOOL} before starting a writable agent.`);
         if (!await ctx.ui.confirm("Start writable mini-agent?", "It uses this session's checked tools in your current checkout. Avoid editing the same files.")) return;
