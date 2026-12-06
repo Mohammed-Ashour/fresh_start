@@ -44,7 +44,15 @@ hash_stream() {
     fi
 }
 
-# Hash file contents, relative paths, symlink targets, and executable bits.
+# hash_files FILE...: one sha256 digest per line, in argument order. One process for all the files.
+hash_files() {
+    if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$@" | awk '{print $1}'
+    else sha256sum "$@" | awk '{print $1}'
+    fi
+}
+
+# Hash file contents, relative paths, symlink targets, and executable bits. A folder's regular files are
+# hashed in one hash_files run; the result is the same as hashing each file on its own.
 hash_item() {
     local path="$1"
     if [[ -L "$path" ]]; then
@@ -54,15 +62,25 @@ hash_item() {
     else
         (
             cd "$path" || exit 1
-            find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r entry; do
+            local entries entry digest executable k=0
+            local -a files=() digests=()
+            entries="$(find . \( -type f -o -type l \) -print | LC_ALL=C sort)"
+            while IFS= read -r entry; do
+                if [[ -n "$entry" && ! -L "$entry" ]]; then files+=("$entry"); fi
+            done <<< "$entries"
+            if [[ ${#files[@]} -gt 0 ]]; then
+                while IFS= read -r digest; do digests+=("$digest"); done < <(hash_files "${files[@]}")
+            fi
+            while IFS= read -r entry; do
+                [[ -n "$entry" ]] || continue
                 if [[ -L "$entry" ]]; then
                     printf '%s\tlink:%s\n' "$entry" "$(readlink "$entry")"
                 else
-                    [[ -x "$entry" ]] && executable=x || executable=-
-                    printf '%s\t%s\t' "$entry" "$executable"
-                    hash_stream < "$entry"
+                    if [[ -x "$entry" ]]; then executable=x; else executable=-; fi
+                    printf '%s\t%s\t%s\n' "$entry" "$executable" "${digests[k]}"
+                    k=$((k + 1))
                 fi
-            done
+            done <<< "$entries"
         ) | hash_stream
     fi
 }

@@ -26,13 +26,18 @@ catalog_load() {
     local name category kind probe source requires description
     while IFS=$'\t' read -r name category kind probe source requires description; do
         [[ -z "$name" || "$name" == \#* ]] && continue
+        # "-" marks an empty field. Plain assignments avoid a subshell per field.
+        [[ "$probe" == - ]] && probe=""
+        [[ "$source" == - ]] && source=""
+        [[ "$requires" == - ]] && requires=""
+        [[ "$description" == - ]] && description=""
         C_NAME+=("$name")
         C_CATEGORY+=("$category")
         C_KIND+=("$kind")
-        C_PROBE+=("$(catalog_field "$probe")")
-        C_SOURCE+=("$(catalog_field "$source")")
-        C_REQUIRES+=("$(catalog_field "$requires")")
-        C_DESC+=("$(catalog_field "$description")")
+        C_PROBE+=("$probe")
+        C_SOURCE+=("$source")
+        C_REQUIRES+=("$requires")
+        C_DESC+=("$description")
     done < "$CATALOG_FILE"
 }
 
