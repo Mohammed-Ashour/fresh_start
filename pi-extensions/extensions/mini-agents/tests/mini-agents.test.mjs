@@ -878,6 +878,11 @@ test("deny command lists blocks, reports matches, and edits only the deny list",
     await command(h, "deny add *-pro*");
     assert.match(h.notifications.at(-1).message, /Matches now: mini-fixture\/fixture-pro/);
     assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*"]);
+    // Quotes are stripped, also from patterns saved with quotes earlier.
+    await command(h, 'deny add "*-lite*"');
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*-lite*"]);
+    writeFileSync(settingsPath, JSON.stringify({ deny: ['"*-pro*"'] }));
+    assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*"]);
     await command(h, "deny add *nothing*, *zzz* ");
     assert.deepEqual(extension.readSettings(settingsPath).deny, ["*-pro*", "*nothing*", "*zzz*"]);
     await command(h, "deny remove *zzz* *absent*");

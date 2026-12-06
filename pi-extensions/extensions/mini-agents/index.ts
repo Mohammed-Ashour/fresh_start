@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-tui";
 
 import { readGithubData, readGithubPr, readPrFile, type PrSnapshot } from "./github.ts";
-import { alwaysDenied, BUDGETS, keyOf, matchesAny, nextTier, parseSettings, pickModel, THINKING_LEVELS, TIERS, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
+import { alwaysDenied, BUDGETS, keyOf, matchesAny, unquote, nextTier, parseSettings, pickModel, THINKING_LEVELS, TIERS, type ModelInfo, type ModelSettings, type Tier } from "./models.ts";
 import { limitHit, limitWarnings, LIMIT_KEYS, parseLimits, parsePresets, presetLines, resolveStart, type Limits, type PresetSet } from "./presets.ts";
 import { ROUTING_USAGE, routingOptions, routingPatch, routingPreview, routingState, routingSummary, type LimitKey, type RoutingState } from "./routing.ts";
 
@@ -1538,9 +1538,8 @@ export default function miniAgents(pi: ExtensionAPI): void {
     const action = trimmed.split(/\s+/)[0] ?? "";
     const argText = trimmed.slice(action.length).trim();
     // Commas separate patterns when given, so a pattern may contain spaces; otherwise whitespace does.
-    const patterns = argText.includes(",")
-      ? argText.split(",").map((s) => s.trim()).filter(Boolean)
-      : argText.split(/\s+/).filter(Boolean);
+    // Quotes are optional and stripped: `"*astra*"` is the pattern `*astra*`.
+    const patterns = (argText.includes(",") ? argText.split(",") : argText.split(/\s+/)).map(unquote).filter(Boolean);
     const saved = readSettings(configPath).deny;
     const notes: string[] = [];
     const save = (list: string[]) => updateSettingsFile(configPath, { deny: list });

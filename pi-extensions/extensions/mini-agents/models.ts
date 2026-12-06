@@ -56,7 +56,7 @@ export function parseSettings(raw: unknown): ModelSettings {
   return {
     routing: typeof r.routing === "boolean" ? r.routing : DEFAULT_SETTINGS.routing,
     deny: Array.isArray(r.deny)
-      ? [...new Set(r.deny.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean))]
+      ? [...new Set(r.deny.filter((x): x is string => typeof x === "string").map(unquote).filter(Boolean))]
       : [],
     budget: BUDGETS.includes(r.budget as Budget) ? r.budget as Budget : DEFAULT_SETTINGS.budget,
     includeFree: typeof r.includeFree === "boolean" ? r.includeFree : DEFAULT_SETTINGS.includeFree,
@@ -88,6 +88,12 @@ export function matchesAny(m: ModelInfo, patterns: string[]): boolean {
  * only) so separators can't slip past: `sonnet_5.5`, `Sonnet5.5`, `sonnet-55`.
  * Standing rule: never route to Sonnet 5.5. Cannot be removed by settings.
  */
+/** Trims a pattern and drops one pair of surrounding quotes: `"*astra*"` → `*astra*`. */
+export function unquote(pattern: string): string {
+  const t = pattern.trim();
+  return /^(["'`]).*\1$/.test(t) && t.length >= 2 ? t.slice(1, -1).trim() : t;
+}
+
 export const ALWAYS_DENY_NORMALIZED = ["*sonnet55*"];
 const ALWAYS_DENY_RE = ALWAYS_DENY_NORMALIZED.map(globToRegExp);
 const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
