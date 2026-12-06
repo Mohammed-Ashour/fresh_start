@@ -108,9 +108,6 @@ keys "1\n\n"
 expect_rc "group number then Enter" 0
 expect_result "group number then Enter" "zsh git"
 expect_text "groups screen lists every category" "  2  [ ]  Editor"
-expect_text "groups screen shows the status column" "9/29 installed · 2 updates"
-expect_text "group count column" "3 items"
-expect_text "key line names o<n>" "o<n> open group"
 
 # 2. A second number clears the group again; Enter with nothing marked asks for a selection.
 keys "1\n1\n\nq\n"

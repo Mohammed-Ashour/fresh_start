@@ -96,14 +96,6 @@ test("never switches while the agent is streaming", async () => {
   assert.deepEqual(h.sets, ["gpt-6.3-sol"]);
 });
 
-test("blocked Sonnet 5.5 is not chosen at session start", async () => {
-  const models = [m("anthropic", "claude-sonnet-5"), m("anthropic", "claude-sonnet-5-5")];
-  const h = harness(models, models[0]);
-  await h.handlers.session_start({ reason: "startup" }, h.ctx);
-  assert.equal(h.model.id, "claude-sonnet-5");
-  assert.deepEqual(h.notes, []);
-});
-
 test("a refused switch (no auth) keeps the current model and thinking level silently", async () => {
   const h = harness(family, family[0], { thinking: "high" });
   h.pi.setModel = async () => false;

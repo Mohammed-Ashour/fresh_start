@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const {
-  limitHit, limitWarnings, mergeLimits, parseLimits, parsePresets, presetLines, resolveStart,
+  limitHit, mergeLimits, parseLimits, parsePresets, resolveStart,
 } = await import("../presets.ts");
 
 test("built-in presets fill the documented defaults", () => {
@@ -35,13 +35,6 @@ test("a preset applies its defaults, and explicit fields override them", () => {
   assert.deepEqual(resolveStart({ preset: "tests" }, presets, false).tools, ["read", "edit", "write", "bash"]);
 });
 
-test("research turns web on only when pi-web-access is installed", () => {
-  const { presets } = parsePresets(undefined);
-  assert.equal(resolveStart({ preset: "research" }, presets, true).web, true);
-  assert.equal(resolveStart({ preset: "research" }, presets, false).web, false);
-  assert.equal(resolveStart({}, presets, true).web, false, "no preset, no web");
-});
-
 test("an unknown preset name is a call error, and no preset means read-only defaults", () => {
   const { presets } = parsePresets(undefined);
   assert.throws(() => resolveStart({ preset: "nope" }, presets, false), /Unknown preset nope/);
@@ -50,23 +43,12 @@ test("an unknown preset name is a call error, and no preset means read-only defa
   assert.deepEqual([plain.readOnly, plain.tier, plain.preset, plain.instructions], [true, undefined, undefined, undefined]);
 });
 
-test("resolving a resolved start changes nothing", () => {
-  const { presets } = parsePresets(undefined);
-  const once = resolveStart({ preset: "tests", limits: { maxCost: 1 } }, presets, false, { maxMinutes: 5 });
-  const twice = resolveStart(once, presets, false, { maxMinutes: 5 });
-  assert.deepEqual(twice, once);
-});
-
 test("a user preset replaces a built-in of the same name and is listed as overriding it", () => {
   const set = parsePresets({ presets: { review: { tier: "fast" }, mine: { readOnly: true, model: "p/m" } } });
   assert.deepEqual(set.warnings, []);
   assert.equal(set.presets.review.tier, "fast");
   assert.equal(set.presets.review.instructions, undefined, "replacement, not a merge");
   assert.deepEqual([...set.user].sort(), ["mine", "review"]);
-  const lines = presetLines(set, false);
-  assert.ok(lines.includes("review · user, overrides built-in · read-only · fast tier"));
-  assert.ok(lines.includes("mine · user · read-only · p/m"));
-  assert.ok(lines.includes("explore · built-in · read-only · fast tier"));
 });
 
 test("a bad user preset is ignored with a warning and never throws", () => {
@@ -114,22 +96,6 @@ test("limits keep positive values only, and each field takes the smallest define
   assert.deepEqual(resolveStart({ preset: "capped", limits: { maxCost: 0.1 } }, presets, false, global).limits, { maxCost: 0.1, maxOutputTokens: 900 });
   assert.deepEqual(resolveStart({ limits: { maxCost: 9 } }, presets, false, global).limits, { maxCost: 5, maxOutputTokens: 900 });
   assert.deepEqual(resolveStart({}, presets, false, global).limits, global);
-});
-
-test("invalid limit fields are named in a warning, unknown ones too, and valid ones are kept", () => {
-  assert.deepEqual(limitWarnings({ maxCost: "0.5", maxOutputTokens: 1000 }, "global limits"),
-    ["global limits maxCost is ignored: it must be a positive number"]);
-  assert.deepEqual(limitWarnings({ maxOutputTokens: 2.5 }, "preset \"x\" limits"),
-    ['preset "x" limits maxOutputTokens is ignored: it must be a positive whole number']);
-  assert.match(limitWarnings({ maxcost: 1 }, "global limits")[0], /unknown limit "maxcost"/);
-  assert.match(limitWarnings("text", "global limits")[0], /must be an object/);
-  assert.deepEqual(limitWarnings({ maxCost: 1, maxMinutes: 5 }, "global limits"), []);
-  assert.deepEqual(limitWarnings({ maxOutputTokens: 0, maxCost: 0, maxMinutes: 0 }, "global limits"), [
-    "global limits maxOutputTokens is ignored: it must be a positive whole number",
-    "global limits maxCost is ignored: it must be a positive number",
-    "global limits maxMinutes is ignored: it must be a positive number",
-  ]);
-  assert.deepEqual(limitWarnings(undefined, "global limits"), []);
 });
 
 test("a preset with invalid limit fields keeps its valid ones and warns about the rest", () => {

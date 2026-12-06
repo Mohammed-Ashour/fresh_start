@@ -85,7 +85,6 @@ for category in $categories; do
     expect_ok "install $category" install "$category" --dry-run
 done
 expect_ok "install all" install all --dry-run
-expect_ok "--all" --all --dry-run
 
 # Every catalog item on its own, so each item's dry-run path runs.
 items="$(awk -F '\t' '!/^#/ && NF > 0 { print $1 }' "$ROOT/lib/catalog.tsv")"

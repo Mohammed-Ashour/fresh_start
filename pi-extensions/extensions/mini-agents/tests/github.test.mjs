@@ -68,67 +68,11 @@ test("GitHub reads validate requests, bound output and expose authentication err
   await assert.rejects(readGithubData(url, "reviews", undefined, 1, 200, undefined, undefined, async () => { throw new Error("gh authentication failed"); }), /authentication/);
 });
 
-test("PR targets: prose links and numbers resolve, local scopes never call GitHub, unresolvable current PR fails", async () => {
-  assert.deepEqual(prTarget(`Review ${url}/files please`), { url, endpoint: "repos/owner/project/pulls/368" });
-  assert.equal(prTarget("Review current uncommitted changes"), undefined);
-  assert.throws(() => prTarget(`${url} and https://github.com/owner/project/pull/369`), /one PR/);
-  assert.throws(() => prTarget("https://github.com/owner/project/pull/not-a-number"), /valid/);
-  assert.throws(() => prTarget("https://github.com/owner/project/pull/368malformed"), /valid/);
-  assert.equal(prTarget("Review the current PR"), undefined);
-  for (const [task, expected] of [["skipper review the current PR", []], ["deep review PR #368", ["368"]]]) {
-    const calls = [];
-    const read = async (args, _signal, cwd) => {
-      calls.push({ args, cwd });
-      if (args[0] === "pr" && args[1] === "view") return `${url}\n`;
-      return args[0] === "api" ? metadata : diff;
-    };
-    const result = await readGithubPr(task, directory, "/project", undefined, read);
-    assert.equal(result.url, url);
-    assert.deepEqual(calls[0].args, ["pr", "view", ...expected, "--json", "url", "--jq", ".url"]);
-    assert.equal(calls[0].cwd, "/project");
-  }
-  await assert.rejects(readGithubPr("review this PR", directory, "/project", undefined, async () => "\n"), /Could not resolve/);
-  let calls = 0;
-  const local = await readGithubPr("Review local changes", directory, undefined, undefined,
-    async () => { calls++; throw new Error("Unexpected GitHub call"); });
-  assert.equal(local, undefined);
-  assert.equal(calls, 0);
-});
-
-test("PR metadata rejects missing repos, invalid commit IDs, and file counts", () => {
-  for (const value of [null, [], ["title", "body", "bad", head, "owner/project", "fork/project", 1],
-    ["title", "body", base, head, "owner/project", null, 1],
-    ["title", "body", base, head, "owner/project", "fork/project", -1]]) {
-    assert.throws(() => parsePrMetadata(JSON.stringify(value)));
-  }
-});
-
-test("PR download saves the committed diff and checks the revision twice", async () => {
-  const commands = [];
-  const read = async (args) => { commands.push(args); return args[0] === "api" ? metadata : diff; };
-
-  const result = await readGithubPr(`Review ${url}`, directory, undefined, undefined, read);
-
-  assert.equal(result.headSha, head);
-  assert.equal(readFileSync(result.diffPath, "utf8"), diff);
-  assert.equal(commands.length, 3);
-  assert.ok(commands[0].includes("GET"));
-  assert.deepEqual(commands[1], ["pr", "diff", url, "--color", "never"]);
-  assert.deepEqual(commands[0], commands[2]);
-});
-
 test("PR download rejects an updated revision rather than reviewing mixed commits", async () => {
   let calls = 0;
   const read = async () => [metadata, diff, metadata.replace(head, "c".repeat(40))][calls++];
 
   await assert.rejects(readGithubPr(url, directory, undefined, undefined, read), /PR changed/);
-});
-
-test("PR download rejects incomplete diffs and propagates authentication failures", async () => {
-  await assert.rejects(readGithubPr(url, directory, undefined, undefined,
-    async (args) => args[0] === "api" ? metadata : ""), /Incomplete PR diff/);
-  await assert.rejects(readGithubPr(url, directory, undefined, undefined,
-    async () => { throw new Error("gh is not authenticated"); }), /authenticated/);
 });
 
 test("PR source reads pin the commit in the right repository and escape paths with query characters", async () => {

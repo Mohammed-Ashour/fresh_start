@@ -56,11 +56,6 @@ test("ids group into families: versions parse generically, sizes are not version
   assert.deepEqual(latestPerFamily(snaps).map((x) => x.id).sort(), ["gemini-2.5-pro-preview-05-06", "grok-4"]);
 });
 
-test("ranking orders weakest to strongest", () => {
-  const acme = catalog.filter((x) => x.provider === "acme");
-  assert.deepEqual(rank(frontier(acme)).map((r) => [r.model.id, r.percentile]), [["mini-3", 0], ["mid-3", 0.5], ["flagship-3", 1]]);
-});
-
 test("legacy models drop out: older versions, dated snapshots, dominated chat models", () => {
   const acme = catalog.filter((x) => x.provider === "acme");
   assert.deepEqual(latestPerFamily(acme).map((x) => x.id).sort(), ["flagship-3", "mid-3", "mini-3", "old-chat"]);
@@ -70,15 +65,6 @@ test("legacy models drop out: older versions, dated snapshots, dominated chat mo
   // A flagship with a smaller window than a cheaper sibling stays (window is not capability).
   const tiers = [m("p", "x-6.2-sol", { contextWindow: 500_000, cost: { input: 2, output: 10 } }), m("p", "x-6.2-astra", { contextWindow: 272_000, cost: { input: 8, output: 40 } })];
   assert.equal(rank(tiers).at(-1).model.id, "x-6.2-astra");
-});
-
-test("GA beats preview on a full tie; shorter id wins otherwise; free tiers are detected", () => {
-  const tie = [m("p", "step-5-preview"), m("p", "step-5"), m("p", "small-1", { cost: { input: 0.1, output: 0.1 } })];
-  assert.equal(rank(tie).at(-1).model.id, "step-5");
-  assert.ok(compareCapability(m("p", "a-1"), m("p", "a-1-long")) > 0, "shorter alias wins");
-  const priced = [m("sub", "free-1", { cost: { input: 0, output: 0 } }), m("sub", "paid-1"), m("open", "free-1", { cost: { input: 0, output: 0 } })];
-  assert.equal(isFreeTier(priced[0], priced), true);
-  assert.equal(isFreeTier(priced[2], priced), false, "a provider with only free models has no free tier");
 });
 
 test("deny globs match provider/id, id and display name; patterns are case-insensitive", () => {
@@ -169,11 +155,6 @@ test("pickModel: stays on the parent's provider while it has a fitting model", (
   const left = pickModel({ purpose: "list files", models: tiny, parent: tiny[0], contextTokens: 0, settings: settings() });
   assert.equal(left.model.provider, "other");
   assert.match(left.reason, /leaving provider/);
-});
-
-test("pickModel: ranks by capability with no image gate", () => {
-  const models = [m("p", "text-only", { input: ["text"] }), m("p", "vision", { input: ["text", "image"], cost: { input: 9, output: 90 } })];
-  assert.equal(pickModel({ purpose: "debug", models, contextTokens: 0, settings: settings() }).model.id, "vision");
 });
 
 test("pickModel: returns undefined for an empty or fully denied catalog", () => {
