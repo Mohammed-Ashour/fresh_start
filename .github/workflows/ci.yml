@@ -46,6 +46,7 @@ jobs:
               - 'pi-extensions/extensions/**'
               - 'pi-skills/skills/**'
               - 'scripts/check-installer-dry-run.sh'
+              - 'scripts/check-installer-real-run.sh'
               - '.github/workflows/ci.yml'
             extensions:
               - 'pi-extensions/**'
@@ -81,6 +82,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Dry-run every category and item (shimmed commands must not run)
         run: scripts/check-installer-dry-run.sh
+      - name: Real run of ./setup in temporary folders (offline Homebrew, skills without an agent folder, re-run)
+        # Temporary folders only; brew is absent, and curl, git, pi, gh, chsh are shims that log every call.
+        run: scripts/check-installer-real-run.sh
       - name: Dry-run the Pi extension and skill installs in temporary agent folders
         # pi is not installed in this job; the dry runs only report what they would do.
         run: |
