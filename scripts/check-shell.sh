@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# scripts/check-shell.sh - bash syntax and shellcheck for every tracked *.sh file.
+# scripts/check-shell.sh - bash syntax and shellcheck for ./setup and every tracked *.sh file.
 # Needs shellcheck on PATH (brew install shellcheck, or apt-get install shellcheck).
 #
 # Usage: scripts/check-shell.sh
@@ -15,7 +15,7 @@ command -v shellcheck >/dev/null 2>&1 || {
 }
 
 scripts=()
-while IFS= read -r file; do scripts+=("$file"); done < <(git ls-files '*.sh')
+while IFS= read -r file; do scripts+=("$file"); done < <(git ls-files -- '*.sh' setup)
 [[ ${#scripts[@]} -gt 0 ]] || { echo "No tracked *.sh files found" >&2; exit 1; }
 
 for file in "${scripts[@]}"; do

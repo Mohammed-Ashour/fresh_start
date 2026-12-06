@@ -1,0 +1,73 @@
+# name	category	kind	probe	source	requires	description
+# Columns are tab-separated; "-" means empty. Special kinds (special-function) use their own checks in lib/system-items.sh.
+# pi-skill descriptions come from each SKILL.md front matter.
+homebrew	core	special-function	-	-	-	Homebrew package manager (installs it if missing, then brew update)
+zsh	core	formula	zsh	zsh	-	Zsh shell
+zsh-default-shell	core	special-function	-	-	-	Make Zsh your default login shell
+oh-my-zsh	core	special-function	-	-	-	Oh My Zsh framework in ~/.oh-my-zsh
+git	core	formula	git	git	-	Git
+powerlevel10k	core	special-function	-	configs/zsh/p10k.zsh	-	Powerlevel10k theme with a minimal ~/.p10k.zsh
+lazygit	dev-tools	formula	lazygit	lazygit	-	Terminal UI for Git
+fzf	dev-tools	special-function	-	-	-	Fuzzy finder with its shell key bindings
+tmux	dev-tools	formula	tmux	tmux	-	Terminal multiplexer
+vscode	dev-tools	cask	/Applications/Visual Studio Code.app	visual-studio-code	-	Visual Studio Code
+zed	zed	cask	/Applications/Zed.app	zed	-	Zed editor
+zed-settings	zed	config	~/.config/zed/settings.json	configs/zed/settings.json	-	Bundled Zed settings, copied only when none exists
+ghostty	productivity	cask	/Applications/Ghostty.app	ghostty	-	Ghostty terminal
+ghostty-keybinds	productivity	special-function	-	-	-	Ghostty keybindings for reload_config and reset
+zen	productivity	cask	/Applications/Zen.app	zen	-	Zen Browser
+obsidian	productivity	cask	/Applications/Obsidian.app	obsidian	-	Obsidian notes
+rectangle	productivity	cask	/Applications/Rectangle.app	rectangle	-	Window snapping with keyboard shortcuts
+bitwarden	productivity	cask	/Applications/Bitwarden.app	bitwarden	-	Bitwarden password manager
+docker	kubernetes	cask	/Applications/Docker.app	docker	-	Docker Desktop
+lazydocker	kubernetes	formula	lazydocker	lazydocker	-	Terminal UI for Docker
+kubectl	kubernetes	formula	kubectl	kubectl	-	Kubernetes command-line client
+helm	kubernetes	formula	helm	helm	-	Kubernetes package manager
+minikube	kubernetes	formula	minikube	minikube	-	Single-node local Kubernetes cluster
+k9s	kubernetes	formula	k9s	derailed/k9s/k9s	-	Terminal UI for Kubernetes
+bat	cli-tools	formula	bat	bat	-	cat with syntax highlighting
+eza	cli-tools	formula	eza	eza	-	Modern ls replacement
+ripgrep	cli-tools	formula	rg	ripgrep	-	Fast recursive search (rg)
+zellij	cli-tools	formula	zellij	zellij	-	Terminal workspace and multiplexer
+ask-questions	pi-extensions	pi-extension	-	pi-extensions/extensions/ask-questions.ts	-	Multi-question picker tool
+latest-model	pi-extensions	pi-extension	-	pi-extensions/extensions/latest-model	-	Keeps your model on the newest version of its family
+context-usage	pi-extensions	pi-extension	-	pi-extensions/extensions/context-usage	-	Context bar in the footer and a detailed /context view
+diff-review	pi-extensions	pi-extension	-	pi-extensions/extensions/diff-review	-	/diff-review: review a git diff in the TUI
+diff-review-web	pi-extensions	pi-extension	-	pi-extensions/extensions/diff-review-web	-	/diff-review-web: review a git diff in the browser
+exit-command	pi-extensions	pi-extension	-	pi-extensions/extensions/exit-command.ts	-	/exit as an alias for /quit
+mini-agents	pi-extensions	pi-extension	-	pi-extensions/extensions/mini-agents	pi-web-access	/mini-agents and model-managed named background agents
+permission-gate	pi-extensions	pi-extension	-	pi-extensions/extensions/permission-gate	-	Safe mode: blocks catastrophic commands, asks only for risky ones
+share-local	pi-extensions	pi-extension	-	pi-extensions/extensions/share-local.ts	-	/share-local: export the session to HTML
+codex-accounts	pi-extensions	pi-extension	-	pi-extensions/extensions/codex-accounts	-	Multi-account ChatGPT/Codex sign-in, rotation, and usage
+pi-web-access	pi-extensions	pi-package	-	npm:pi-web-access@0.48.0	-	Web search and fetch for pi (npm package, pinned)
+commit-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/commit.md	-	/commit: Conventional Commits for the current changes
+pr-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/pr.md	-	/pr: push the branch and open a pull request
+agdr-decide	pi-skills	pi-skill	-	pi-skills/skills/agdr-decide	-	-
+agdr-visualize	pi-skills	pi-skill	-	pi-skills/skills/agdr-visualize	-	-
+architecture-context	pi-skills	pi-skill	-	pi-skills/skills/architecture-context	-	-
+codebase-cleanup-audit	pi-skills	pi-skill	-	pi-skills/skills/codebase-cleanup-audit	-	-
+deep-module-reviewer	pi-skills	pi-skill	-	pi-skills/skills/deep-module-reviewer	-	-
+frontend-skill	pi-skills	pi-skill	-	pi-skills/skills/frontend-skill	-	-
+grill-me	pi-skills	pi-skill	-	pi-skills/skills/grill-me	-	-
+handoff	pi-skills	pi-skill	-	pi-skills/skills/handoff	-	-
+mo-presentation	pi-skills	pi-skill	-	pi-skills/skills/mo-presentation	-	-
+plain-docs	pi-skills	pi-skill	-	pi-skills/skills/plain-docs	-	-
+ponytail	pi-skills	pi-skill	-	pi-skills/skills/ponytail	-	-
+ponytail-audit	pi-skills	pi-skill	-	pi-skills/skills/ponytail-audit	-	-
+ponytail-review	pi-skills	pi-skill	-	pi-skills/skills/ponytail-review	-	-
+pr-review-guide	pi-skills	pi-skill	-	pi-skills/skills/pr-review-guide	-	-
+pr-splitter	pi-skills	pi-skill	-	pi-skills/skills/pr-splitter	-	-
+review-story	pi-skills	pi-skill	-	pi-skills/skills/review-story	-	-
+science-pr-review	pi-skills	pi-skill	-	pi-skills/skills/science-pr-review	skipper-review	-
+security-best-practices	pi-skills	pi-skill	-	pi-skills/skills/security-best-practices	-	-
+show-me	pi-skills	pi-skill	-	pi-skills/skills/show-me	-	-
+simplify	pi-skills	pi-skill	-	pi-skills/skills/simplify	-	-
+skipper-audit	pi-skills	pi-skill	-	pi-skills/skills/skipper-audit	skipper-core	-
+skipper-core	pi-skills	pi-skill	-	pi-skills/skills/skipper-core	-	-
+skipper-implement	pi-skills	pi-skill	-	pi-skills/skills/skipper-implement	skipper-core	-
+skipper-review	pi-skills	pi-skill	-	pi-skills/skills/skipper-review	science-pr-review show-me unslop skipper-core	-
+skipper-review-deep	pi-skills	pi-skill	-	pi-skills/skills/skipper-review-deep	skipper-review	-
+skipper-teach	pi-skills	pi-skill	-	pi-skills/skills/skipper-teach	skipper-core	-
+skipper-test-coverage	pi-skills	pi-skill	-	pi-skills/skills/skipper-test-coverage	skipper-core	-
+unit-test-aaa	pi-skills	pi-skill	-	pi-skills/skills/unit-test-aaa	-	-
+unslop	pi-skills	pi-skill	-	pi-skills/skills/unslop	-	-

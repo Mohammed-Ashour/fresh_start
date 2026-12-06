@@ -33,19 +33,17 @@ jobs:
         with:
           filters: |
             shell:
+              - 'setup'
               - '**/*.sh'
               - 'lib/**'
               - 'scripts/check-shell.sh'
               - '.github/workflows/ci.yml'
             installer:
-              - 'init_macos.sh'
+              - 'setup'
               - 'lib/**'
               - 'configs/**'
-              - 'pi-extensions/setup.sh'
-              - 'pi-extensions/manifest.tsv'
               - 'pi-extensions/prompts/**'
               - 'pi-extensions/extensions/**'
-              - 'pi-skills/setup.sh'
               - 'pi-skills/skills/**'
               - 'scripts/check-installer-dry-run.sh'
               - '.github/workflows/ci.yml'
@@ -54,6 +52,8 @@ jobs:
               - '.github/workflows/ci.yml'
             repo:
               - 'README.md'
+              - 'setup'
+              - 'lib/**'
               - 'configs/**'
               - 'pi-extensions/**'
               - 'pi-skills/**'
@@ -79,17 +79,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Dry-run every category (shimmed commands must not run)
+      - name: Dry-run every category and item (shimmed commands must not run)
         run: scripts/check-installer-dry-run.sh
-      - name: Dry-run the Pi extension and skill installers in temporary agent folders
+      - name: Dry-run the Pi extension and skill installs in temporary agent folders
         # pi is not installed in this job; the dry runs only report what they would do.
         run: |
           export PI_CODING_AGENT_DIR="$RUNNER_TEMP/pi-agent" PI_SKILLS_DIR="$RUNNER_TEMP/skills"
           mkdir -p "$PI_CODING_AGENT_DIR"
-          pi-extensions/setup.sh --all --dry-run | tee "$RUNNER_TEMP/extensions-dry-run.txt"
-          grep -q 'Dry run:' "$RUNNER_TEMP/extensions-dry-run.txt"
-          pi-skills/setup.sh --all --dry-run | tee "$RUNNER_TEMP/skills-dry-run.txt"
-          grep -q 'Dry run:' "$RUNNER_TEMP/skills-dry-run.txt"
+          ./setup install pi-extensions --dry-run | tee "$RUNNER_TEMP/extensions-dry-run.txt"
+          grep -q 'Dry run' "$RUNNER_TEMP/extensions-dry-run.txt"
+          ./setup install pi-skills --dry-run | tee "$RUNNER_TEMP/skills-dry-run.txt"
+          grep -q 'Dry run' "$RUNNER_TEMP/skills-dry-run.txt"
 
   extensions:
     needs: changes
@@ -123,5 +123,5 @@ jobs:
           node-version: 22
       - name: Install zsh for the Powerlevel10k syntax check
         run: sudo apt-get update && sudo apt-get install -y zsh
-      - name: Skills, extensions, README rows, manifest, Zed JSONC and p10k syntax
+      - name: Catalog, skills, extensions, README rows, Zed JSONC and p10k syntax
         run: scripts/check-repo.sh

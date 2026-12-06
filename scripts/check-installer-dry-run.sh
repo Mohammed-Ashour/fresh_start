@@ -1,12 +1,12 @@
 #!/bin/bash
 #
-# scripts/check-installer-dry-run.sh - prove the installers' dry runs change nothing.
+# scripts/check-installer-dry-run.sh - prove ./setup dry runs change nothing.
 #
-# Runs every category with --dry-run (plus --all --dry-run) in a temporary HOME and
-# temporary Pi agent and skills directories. Commands that could change the machine
-# (brew, curl, sudo, chsh, git, pi, ...) are shimmed: they log and fail, so an accidental
-# call fails the run. Only `brew list --cask` may run. Afterwards the temporary
-# directories must still be empty.
+# Runs the help, list, and dry-run commands for every category and every catalog item, in temporary
+# HOME, Pi agent, and skills folders. Commands that could change the machine (brew, curl, sudo, chsh,
+# git, pi, ...) are shimmed: they log and fail, so an accidental call fails this check. Only the
+# read-only probes `brew list --cask` and `gh auth status` may run. Afterwards the temporary folders
+# must still be empty.
 #
 # Usage: scripts/check-installer-dry-run.sh
 
@@ -42,26 +42,58 @@ export PI_CODING_AGENT_DIR="$PI_DIR"
 export PI_SKILLS_DIR="$SKILLS_DIR"
 export PATH="$SHIMS:$PATH"
 
-run() {
+# expect_ok LABEL ARGS...: the command must exit 0, and a dry run must say so.
+expect_ok() {
     local label="$1"; shift
-    local output="$WORK/$label.out"
-    if ! "$ROOT/init_macos.sh" "$@" > "$output" 2>&1; then
-        echo "FAIL: init_macos.sh $* exited non-zero" >&2
+    local output="$WORK/out-$RANDOM.txt"
+    if ! "$ROOT/setup" "$@" > "$output" 2>&1; then
+        echo "FAIL: ./setup $* exited non-zero" >&2
         cat "$output" >&2
         exit 1
     fi
-    if ! grep -q "Dry run" "$output"; then
-        echo "FAIL: init_macos.sh $* did not announce a dry run" >&2
+    if [[ " $* " == *" --dry-run "* ]] && ! grep -q "Dry run" "$output"; then
+        echo "FAIL: ./setup $* did not announce a dry run" >&2
         cat "$output" >&2
         exit 1
     fi
-    echo "ok: init_macos.sh $*"
+    echo "ok: $label"
 }
 
-for category in core dev-tools zed productivity kubernetes cli-tools pi-extensions pi-skills; do
-    run "$category" --category "$category" --dry-run
+# expect_fail STATUS ARGS...: the command must exit with STATUS.
+expect_fail() {
+    local status="$1"; shift
+    local output="$WORK/fail-$RANDOM.txt" code=0
+    "$ROOT/setup" "$@" > "$output" 2>&1 || code=$?
+    if [[ "$code" != "$status" ]]; then
+        echo "FAIL: ./setup $* exited $code, expected $status" >&2
+        cat "$output" >&2
+        exit 1
+    fi
+    echo "ok: ./setup $* exits $status"
+}
+
+expect_ok "help" --help
+expect_ok "list" list
+expect_ok "update dry run" update --dry-run
+
+categories="$("$ROOT/setup" --help | sed -n 's/^Categories: //p')"
+[[ -n "$categories" ]] || { echo "FAIL: --help lists no categories" >&2; exit 1; }
+for category in $categories; do
+    expect_ok "list $category" list "$category"
+    expect_ok "install $category" install "$category" --dry-run
 done
-run all --all --dry-run
+expect_ok "install all" install all --dry-run
+expect_ok "--all" --all --dry-run
+
+# Every catalog item on its own, so each item's dry-run path runs.
+items="$(awk -F '\t' '!/^#/ && NF > 0 { print $1 }' "$ROOT/lib/catalog.tsv")"
+for item in $items; do
+    expect_ok "install $item" install "$item" --dry-run
+done
+
+expect_fail 2 install not-a-real-item --dry-run
+expect_fail 2 --dry-run
+expect_fail 2 list not-a-category
 
 unexpected="$(grep -vE '^(brew list --cask |gh auth status)' "$LOG" || true)"
 if [[ -n "$unexpected" ]]; then
