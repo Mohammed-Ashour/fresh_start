@@ -1086,10 +1086,10 @@ export default function miniAgents(pi: ExtensionAPI): void {
     const minutes = run.limits.maxMinutes === undefined ? undefined : run.limits.maxMinutes * 60_000;
     const minuteCap = minutes !== undefined && minutes < cap ? minutes : undefined;
     const limit = minuteCap ?? cap;
+    const label = minuteCap !== undefined ? `minutes ${run.limits.maxMinutes}`
+      : cap % 60_000 === 0 ? `run time ${cap / 60_000} minutes` : `run time ${cap} ms`;
     run.deadline = Date.now() + limit;
-    const timer = setTimeout(() => minuteCap !== undefined
-      ? stopAtLimit(run, `minutes ${run.limits.maxMinutes}`)
-      : run.controller.abort("Run limit reached"), limit);
+    const timer = setTimeout(() => stopAtLimit(run, label), limit);
     let awaited = false;
     try {
       await attempt(run, prompt);

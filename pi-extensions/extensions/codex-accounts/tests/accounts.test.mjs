@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -112,6 +112,19 @@ test('concurrent OAuth refresh uses Pi locking and preserves rotated token and u
     assert.equal(f.refreshes(), 1);
     assert.equal(f.store.credential(CORE).refresh, 'fake-refresh-a-rotated');
     assert.equal(JSON.parse(readFileSync(f.store.authPath)).anthropic.key, 'keep');
+});
+
+test('a held metadata lock makes an update fail, leaves the state unchanged and is not taken over', t => {
+    const root = mkdtempSync(join(tmpdir(), 'codex-accounts-lock-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const store = new AccountStore(root);
+    writeFileSync(store.statePath, '{"migrated":false}');
+    mkdirSync(`${store.statePath}.lock`);
+    let mutated = false;
+    assert.throws(() => store.update(() => { mutated = true; }), /locked by another process/);
+    assert.equal(mutated, false);
+    assert.equal(readFileSync(store.statePath, 'utf8'), '{"migrated":false}');
+    assert.ok(statSync(`${store.statePath}.lock`).isDirectory());
 });
 
 test('corrupt auth/state fails closed without dropping credentials', async t => {

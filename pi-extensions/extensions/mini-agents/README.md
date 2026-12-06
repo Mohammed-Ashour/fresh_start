@@ -172,7 +172,7 @@ PR snapshots use authenticated `gh`, without checking out or fetching refs. `pr_
 
 Reports and logs live under `~/.pi/agent/mini-agents-runs/`; model settings use `~/.pi/agent/mini-agents-models.json`. Follow-ups update that agent's report and append to its bounded log. Only the last 500 log entries are retained. The session keeps at most the 50 most recent finished agents; running agents and agents with a pending question are never dropped. Delete old run directories manually.
 
-Each execution times out after 30 minutes, including question waiting and an escalated retry; a retry starts only with at least five minutes left. A `maxMinutes` limit stops the run earlier, as described under Limits. Idle completed agents do not time out. Reload, session switch and shutdown close all children, invalidate queued tokens and suppress cross-session results. Live handles and IDs are session-local and are not restored after reload. Child token costs are not added to the parent's totals.
+Each execution stops at the 30-minute run limit, including question waiting and an escalated retry, and keeps its answer as a limit stop as described under Limits; a retry starts only with at least five minutes left. A `maxMinutes` limit stops the run earlier. Idle completed agents do not time out. Reload, session switch and shutdown close all children, invalidate queued tokens and suppress cross-session results. Live handles and IDs are session-local and are not restored after reload. Child token costs are not added to the parent's totals.
 
 ## Test
 

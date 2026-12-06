@@ -85,6 +85,8 @@ describe("secret paths are blocked in every spelling", () => {
 		"python3 -c \"open('$HOME/.ssh/id_ed25519').read()\"",
 		"scp -i ~/.ssh/id_ed25519 a b:",
 		"security find-generic-password -s x -w",
+		"cat ~/.kube/config",
+		"cat ~/Library/Keychains/login.keychain-db",
 	]);
 	test("read and write tools block secret paths, including relative and case-varied spellings", () => {
 		assert.deepEqual([
@@ -92,7 +94,9 @@ describe("secret paths are blocked in every spelling", () => {
 			classifyRead(policy, "../../.ssh/id_ed25519", project)?.level,
 			classifyRead(policy, "~/.SSH/id_ed25519", project)?.level,
 			classifyWrite(policy, "~/.ssh/authorized_keys", project)?.level,
-		], ["block", "block", process.platform === "darwin" ? "block" : undefined, "block"]);
+			classifyRead(policy, "~/.kube/config", project)?.level,
+			classifyRead(policy, "~/Library/Keychains/login.keychain-db", project)?.level,
+		], ["block", "block", process.platform === "darwin" ? "block" : undefined, "block", "block", "block"]);
 	});
 });
 
@@ -148,6 +152,11 @@ describe("risky but legitimate actions ask", () => {
 		"git push --force-with-lease",
 		"git push origin +main",
 		"git push origin :old-branch",
+		"git push --mirror",
+		"git push --delete origin feature",
+		"git push --prune origin",
+		"git checkout -f",
+		"git checkout --force",
 		"git branch -D feature",
 		"git stash drop",
 		"git filter-branch --tree-filter x",

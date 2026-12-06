@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 // Standalone Pi binaries do not contain importable SDK files. Point PI_PACKAGE_DIR
@@ -51,7 +51,7 @@ function fixture() { return mkdtempSync(join(temporary, "case-")); }
  * serves before it starts failing. A purpose containing `GATE-<name>` holds its
  * response until `open("<name>")`, so tests can control finishing order.
  */
-async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], failAfter = {}, confidence = {}, outputPrice = 0, toolOnly = [] } = {}) {
+async function modelServer(mode = "success", { extraModel = false, ladder = false, fail = [], failAfter = {}, confidence = {}, outputPrice = 0, toolOnly = [], hangs = [] } = {}) {
   const requests = [];
   const gates = new Map();
   const gate = (name) => {
@@ -70,7 +70,7 @@ async function modelServer(mode = "success", { extraModel = false, ladder = fals
     const gated = /GATE-([\w-]+)/.exec(body);
     if (gated) await gate(gated[1]).promise;
     // `partial`: the first response has text and a tool call, then every later response hangs.
-    if (mode === "hang" || (mode === "partial" && requests.length > 1)) return;
+    if (mode === "hang" || hangs.includes(parsed.model) || (mode === "partial" && requests.length > 1)) return;
     const served = requests.filter((request) => request.model === parsed.model).length;
     const worn = failAfter[parsed.model] !== undefined && served > failAfter[parsed.model];
     if (mode === "error" || fail.includes(parsed.model) || worn) { response.writeHead(400); response.end("fixture failure"); return; }
@@ -300,6 +300,9 @@ test("progress text removes control sequences and flattens newlines", () => {
   const result = extension.progressText(input);
 
   assert.equal(result, "read file name");
+  // Logged tool args get the same cleanup, and the line is bounded to 200 characters.
+  assert.equal(extension.describeArgs({ path: "a\x1b[31mb\x07" }), "path=ab");
+  assert.equal(extension.describeArgs({ text: "x".repeat(500) }).length, 200);
 });
 
 
@@ -682,7 +685,7 @@ test("run timeout includes time waiting for a user reply", async () => {
   try {
     await manage(h, { action: "start", name: "wait", purpose: "Ask" });
     await waitFor(() => h.reports.length === 1);
-    assert.match(h.reports[0].content, /cancelled.*Run limit reached/s);
+    assert.match(h.reports[0].content, /failed.*stopped at limit: run time 150 ms/s);
     assert.equal((await manage(h, { action: "status", id: 1 })).question, undefined);
   } finally { delete process.env.MINI_AGENTS_RUN_LIMIT_MS; await h.close(); }
 });
@@ -1780,6 +1783,44 @@ test("a limit that stops an escalated retry before any answer keeps the first an
   } finally { await h.close(); }
 });
 
+test("a run cap that stops an escalated retry keeps the first answer done with the limit note", async () => {
+  // Escalation needs five minutes of the cap left, so the cap is six minutes and the clock is mocked.
+  // The stronger model hangs, and the cap fires once its request has arrived.
+  const previous = process.env.MINI_AGENTS_RUN_LIMIT_MS;
+  process.env.MINI_AGENTS_RUN_LIMIT_MS = String(6 * 60_000);
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const service = await modelServer("success", { ladder: true, confidence: { "fixture-lite": "low" }, hangs: ["fixture-pro"] });
+  const h = commandHarness(service);
+  // Startup timers are mocked too, so each turn of the loop advances the clock a little and yields to I/O.
+  const pump = async (done) => {
+    const stop = process.hrtime.bigint() + 20_000_000_000n;
+    while (!done() && process.hrtime.bigint() < stop) {
+      mock.timers.tick(10);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.ok(done(), "the run reached the expected step");
+  };
+  try {
+    const started = await manage(h, { action: "start", name: "lookup", purpose: "list the files in src" });
+    await pump(() => service.requests.length >= 2);
+    assert.deepEqual(service.requests.map((request) => request.model), ["fixture-lite", "fixture-pro"]);
+    mock.timers.tick(6 * 60_000);
+    await pump(() => h.reports.length >= 1);
+    const status = await manage(h, { action: "status", id: started.id });
+    assert.equal(status.state, "done");
+    assert.equal(status.confidence, "low");
+    assert.equal(status.model, "mini-fixture/fixture-lite");
+    assert.match(status.summary, /No actionable findings/);
+    assert.match(status.note, /stopped at limit: run time 6 minutes · retry on mini-fixture\/fixture-pro failed/);
+    assert.match(h.reports[0].content, /^✓ #1 lookup/);
+  } finally {
+    mock.timers.reset();
+    await h.close();
+    if (previous === undefined) delete process.env.MINI_AGENTS_RUN_LIMIT_MS;
+    else process.env.MINI_AGENTS_RUN_LIMIT_MS = previous;
+  }
+});
+
 test("a follow-up to a limit-stopped agent names the limit and asks for a new agent", async () => {
   const service = await modelServer("success");
   const h = commandHarness(service);
@@ -1805,7 +1846,7 @@ test("a preset tool name the parent cannot call fails the start before anything 
   } finally { await h.close(); }
 });
 
-test("maxMinutes never raises the run limit: the 30-minute cap still cancels", async () => {
+test("maxMinutes never raises the run limit: the 30-minute cap still stops the run", async () => {
   const previous = process.env.MINI_AGENTS_RUN_LIMIT_MS;
   process.env.MINI_AGENTS_RUN_LIMIT_MS = "1200";
   const service = await modelServer("hang");
@@ -1813,8 +1854,8 @@ test("maxMinutes never raises the run limit: the 30-minute cap still cancels", a
   try {
     const started = await manage(h, { action: "start", name: "capped", purpose: "Inspect", limits: { maxMinutes: 999 } });
     const waited = await manage(h, { action: "wait", ids: [started.id], timeoutSeconds: 30 });
-    assert.equal(waited.agents[0].state, "cancelled");
-    assert.equal(waited.agents[0].note, undefined);
+    assert.equal(waited.agents[0].state, "failed");
+    assert.equal(waited.agents[0].note, "stopped at limit: run time 1200 ms");
   } finally {
     await h.close();
     if (previous === undefined) delete process.env.MINI_AGENTS_RUN_LIMIT_MS;

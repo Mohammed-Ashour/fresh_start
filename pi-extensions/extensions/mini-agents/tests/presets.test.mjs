@@ -102,6 +102,7 @@ test("a malformed presets value is reported and built-ins still load", () => {
 test("limits keep positive values only, and each field takes the smallest defined value across global, preset and call", () => {
   assert.deepEqual(parseLimits({ maxCost: 0.5, maxOutputTokens: 1000, maxMinutes: 5 }), { maxCost: 0.5, maxOutputTokens: 1000, maxMinutes: 5 });
   assert.deepEqual(parseLimits({ maxCost: 0, maxOutputTokens: -5, maxMinutes: "5", extra: 1 }), {});
+  assert.deepEqual(parseLimits({ maxOutputTokens: 0, maxCost: 0, maxMinutes: 0 }), {}, "zero is not a cap");
   assert.deepEqual(parseLimits(null), {});
   assert.deepEqual(mergeLimits({ maxCost: 1, maxMinutes: 10 }, { maxCost: 2 }, { maxMinutes: 3, maxCost: undefined }), { maxCost: 1, maxMinutes: 3 });
   assert.deepEqual(mergeLimits({ maxCost: 1 }, undefined, { maxCost: 0.2 }), { maxCost: 0.2 }, "a lower layer narrows");
@@ -123,6 +124,11 @@ test("invalid limit fields are named in a warning, unknown ones too, and valid o
   assert.match(limitWarnings({ maxcost: 1 }, "global limits")[0], /unknown limit "maxcost"/);
   assert.match(limitWarnings("text", "global limits")[0], /must be an object/);
   assert.deepEqual(limitWarnings({ maxCost: 1, maxMinutes: 5 }, "global limits"), []);
+  assert.deepEqual(limitWarnings({ maxOutputTokens: 0, maxCost: 0, maxMinutes: 0 }, "global limits"), [
+    "global limits maxOutputTokens is ignored: it must be a positive whole number",
+    "global limits maxCost is ignored: it must be a positive number",
+    "global limits maxMinutes is ignored: it must be a positive number",
+  ]);
   assert.deepEqual(limitWarnings(undefined, "global limits"), []);
 });
 
