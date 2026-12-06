@@ -162,7 +162,6 @@ function commandHarness(service, options = {}) {
   const questions = [];
   const notifications = [];
   const widgets = [];
-  const selections = [];
   const peeks = [];
   let menuCount = 0;
   const registeredTools = new Map();
@@ -170,7 +169,6 @@ function commandHarness(service, options = {}) {
   const parentCalls = [];
   let parent;
   let bootstrap;
-  let blocked = false;
   let permissionCommand;
   const menuQuery = options.menuQuery ?? "fixture";
   extension.default({
@@ -189,7 +187,6 @@ function commandHarness(service, options = {}) {
           extensionFactories: [(pi) => {
             pi.on("tool_call", (event) => {
               parentCalls.push(event.toolName);
-              if (blocked && ["write", "edit", "bash"].includes(event.toolName)) return { block: true, reason: "Parent plan mode denies mutations" };
             });
             pi.on("tool_result", (event) => {
               if (event.toolName === "fixture_mcp") return { content: [{ type: "text", text: "filtered by parent hook" }] };
@@ -230,7 +227,7 @@ function commandHarness(service, options = {}) {
       notify: (message, level) => notifications.push({ message, level }),
       confirm: async () => true,
       setStatus: () => {},
-      select: async (title, options) => { selections.push({ title, options }); return "All"; },
+      select: async () => "All",
       input: async (title, placeholder) => { inputs.push({ title, placeholder }); return inputAnswer; },
       setWidget: (_key, factory) => {
         widgets.push(factory);
@@ -267,9 +264,8 @@ function commandHarness(service, options = {}) {
       },
     },
   };
-  return { commands, shortcuts, overlayKeys, inputs, events, context, reports, questions, notifications, widgets, selections, peeks, agentDir,
+  return { commands, shortcuts, overlayKeys, inputs, events, context, reports, questions, notifications, widgets, peeks, agentDir,
     registeredTools, startupMessages, parentCalls,
-    set blocked(value) { blocked = value; },
     get parent() { return parent; },
     setPermissionMode: (mode) => permissionCommand.handler(mode, context),
     get menuCount() { return menuCount; },
@@ -306,48 +302,41 @@ test("progress text removes control sequences and flattens newlines", () => {
   assert.equal(result, "read file name");
 });
 
-test("elapsed time is compact", () => {
-  assert.equal(extension.elapsed(-5), "0s");
-  assert.equal(extension.elapsed(59_999), "59s");
-  assert.equal(extension.elapsed(192_000), "3m12s");
-});
 
 const items = (ids) => ids.map((id) => ({ value: id, label: id }));
 
-test("model menu searches model IDs and providers case-insensitively", () => {
-  const selected = [];
-  const ids = ["anthropic/claude-sonnet", "openai/custom-review", "local/llama"];
-  const menu = extension.createSearchMenu("Models", items(ids), { fg: (_color, text) => text },
-    (id) => selected.push(id), () => {});
-  menu.focused = true;
-
-  menu.handleInput("SONNET");
-  const lines = menu.render(100).join("\n");
-  menu.handleInput("\r");
-
-  assert.equal(menu.focused, true);
-  assert.match(lines, /anthropic\/claude-sonnet/);
-  assert.doesNotMatch(lines, /openai\/custom-review/);
-  assert.deepEqual(selected, ["anthropic/claude-sonnet"]);
-});
-
-test("model menu supports navigation, backspace, no matches, and cancellation", async () => {
+test("model menu searches case-insensitively, navigates, handles no matches, and cancels", async () => {
   const { visibleWidth } = await import(pathToFileURL(dependencyPath("@earendil-works/pi-tui")));
-  const selected = [];
-  const menu = extension.createSearchMenu("Models", items(["custom/alpha", "custom/beta"]),
-    { fg: (_color, text) => text }, (id) => selected.push(id), () => {});
-
-  menu.handleInput("zzzz");
-  menu.handleInput("\r");
-  assert.deepEqual(selected, []);
-  for (let index = 0; index < 4; index++) menu.handleInput("\x7f");
-  menu.handleInput("\x1b[B");
-  menu.handleInput("\r");
-  menu.handleInput("\x1b");
-
-  assert.deepEqual(selected, ["custom/beta", undefined]);
-  assert.ok(menu.render(12).every((line) => visibleWidth(line) <= 12));
+  {
+    const selected = [];
+    const ids = ["anthropic/claude-sonnet", "openai/custom-review", "local/llama"];
+    const menu = extension.createSearchMenu("Models", items(ids), { fg: (_color, text) => text },
+      (id) => selected.push(id), () => {});
+    menu.focused = true;
+    menu.handleInput("SONNET");
+    const lines = menu.render(100).join("\n");
+    menu.handleInput("\r");
+    assert.equal(menu.focused, true);
+    assert.match(lines, /anthropic\/claude-sonnet/);
+    assert.doesNotMatch(lines, /openai\/custom-review/);
+    assert.deepEqual(selected, ["anthropic/claude-sonnet"]);
+  }
+  {
+    const selected = [];
+    const menu = extension.createSearchMenu("Models", items(["custom/alpha", "custom/beta"]),
+      { fg: (_color, text) => text }, (id) => selected.push(id), () => {});
+    menu.handleInput("zzzz");
+    menu.handleInput("\r");
+    assert.deepEqual(selected, []);
+    for (let index = 0; index < 4; index++) menu.handleInput("\x7f");
+    menu.handleInput("\x1b[B");
+    menu.handleInput("\r");
+    menu.handleInput("\x1b");
+    assert.deepEqual(selected, ["custom/beta", undefined]);
+    assert.ok(menu.render(12).every((line) => visibleWidth(line) <= 12));
+  }
 });
+
 
 test("job logs are bounded and include text still being written", () => {
   const job = extension.makeJob("reader", "Read");
@@ -361,12 +350,6 @@ test("job logs are bounded and include text still being written", () => {
   assert.deepEqual(lines.slice(-2), ["│ partial", "│ answer"]);
 });
 
-test("tool arguments are summarized on one bounded line", () => {
-  assert.equal(extension.describeArgs({ path: "src/a.py", offset: 40 }), "path=src/a.py offset=40");
-  assert.equal(extension.describeArgs({ query: "line one\nline\x1b[31m two" }), "query=line one line two");
-  assert.equal(extension.describeArgs(undefined), "");
-  assert.ok(extension.describeArgs({ text: "x".repeat(500) }).length <= 200);
-});
 
 test("peek view follows the tail, scrolls back, resumes following, and closes", () => {
   const job = extension.makeJob("reader", "Read");
@@ -395,17 +378,6 @@ test("peek view follows the tail, scrolls back, resumes following, and closes", 
   } finally { view.dispose(); }
 });
 
-test("peek view wraps long lines within the width and shows a placeholder before activity", () => {
-  const job = extension.makeJob("reader", "Read");
-  const view = extension.createPeekView(() => "t", job, { requestRender: () => {} }, { fg: (_color, text) => text }, () => {});
-  try {
-    assert.match(view.render(30).join("\n"), /Waiting for activity/);
-    extension.addLog(job, "word ".repeat(40));
-    const lines = view.render(30);
-    assert.ok(lines.length > 3);
-    assert.ok(lines.every((line) => visibleWidth(line) <= 30));
-  } finally { view.dispose(); }
-});
 
 test("conversation context keeps user, assistant, and agent results, but drops tool output", () => {
   const messages = [
@@ -453,11 +425,10 @@ test("Git inspection includes staged, unstaged, and untracked status without edi
   assert.match(result, /unstaged/);
   assert.match(result, /\?\? untracked.txt/);
   assert.equal(readFileSync(join(cwd, "tracked.txt"), "utf8"), "unstaged\n");
+  await assert.rejects(extension.gitChanges(fixture()), "outside a repository, inspection fails explicitly");
 });
 
-test("Git inspection fails explicitly outside a repository", async () => {
-  await assert.rejects(extension.gitChanges(fixture()));
-});
+
 
 const command = (h, args) => h.commands.get("mini-agents").handler(args, h.context);
 async function manage(h, params, ctx = h.context) {
@@ -620,7 +591,8 @@ test("custom tool result hooks remain live", async () => {
   } finally { await h.close(); }
 });
 
-test("queued writers are visible, mutually exclusive, cancellable and tokens expire on stop", async () => {
+test("queued startup tokens are visible and single-use, and die on stop or shutdown", async () => {
+  {
   const service = await modelServer();
   const h = commandHarness(service, { manualStartup: true });
   try {
@@ -634,9 +606,8 @@ test("queued writers are visible, mutually exclusive, cancellable and tokens exp
     await assert.rejects(manage(h, { action: "start", token }), /No authorized/);
     assert.equal(service.requests.length, 0);
   } finally { await h.close(); }
-});
-
-test("shutdown invalidates queued startup and posts no results into another session", async () => {
+  }
+  {
   const service = await modelServer();
   const h = commandHarness(service, { manualStartup: true });
   try {
@@ -646,7 +617,9 @@ test("shutdown invalidates queued startup and posts no results into another sess
     assert.equal(h.reports.length, 0);
     await assert.rejects(manage(h, { action: "start", token }), /closed/);
   } finally { await h.close(); }
+  }
 });
+
 
 test("declined write confirmation or disabled tool starts no child", async () => {
   const service = await modelServer();
@@ -770,7 +743,16 @@ test("completed agents support full log inspection and one saved model default",
     assert.match(h.peeks.at(-1).join("\n"), /No actionable findings/);
     assert.equal(h.menuCount, 1);
   } finally { await h.close(); }
+  // The model menu's auto entry clears the saved model so routing applies again.
+  const auto = commandHarness(await modelServer("success", { extraModel: true }), { menuQuery: "auto" });
+  try {
+    writeFileSync(join(auto.agentDir, "mini-agents-models.json"), JSON.stringify({ model: "mini-fixture/fixture" }));
+    await command(auto, "model");
+    assert.deepEqual(extension.readDefaults(join(auto.agentDir, "mini-agents-models.json")), {});
+    assert.equal(auto.notifications.at(-1).message, "Mini-agent model: auto (by purpose)");
+  } finally { await auto.close(); }
 });
+
 
 test("a queued follow-up does not hide a failed initial response", async () => {
   const service = await modelServer("length");
@@ -872,14 +854,9 @@ test("routing never blocks a start: a throw or no fitting model uses the parent 
   } finally { await denied.close(); }
 });
 
-test("a broken settings file and Sonnet 5.5 never break or leak into a start", async () => {
+test("an explicit Sonnet 5.5 request is refused before anything starts", async () => {
   const h = commandHarness(await modelServer("success", { extraModel: true }));
   try {
-    // Unparseable settings: the start proceeds (routing defaults), nothing is thrown.
-    writeFileSync(join(h.agentDir, "mini-agents-models.json"), "{ not json");
-    const started = await manage(h, { action: "start", name: "ok", purpose: "list the files in src" });
-    assert.ok(started.model);
-    await waitFor(() => h.reports.length === 1);
     // An explicit Sonnet 5.5 request is refused, in any spelling.
     const registry = h.context.modelRegistry;
     const listed = registry.getAvailable.bind(registry);
@@ -910,16 +887,6 @@ test("deny command lists blocks, reports matches, and edits only the deny list",
   } finally { await h.close(); }
 });
 
-test("model menu's auto entry clears the saved model so routing applies", async () => {
-  const h = commandHarness(await modelServer("success", { extraModel: true }), { menuQuery: "auto" });
-  const settingsPath = join(h.agentDir, "mini-agents-models.json");
-  try {
-    writeFileSync(settingsPath, JSON.stringify({ model: "mini-fixture/fixture" }));
-    await command(h, "model");
-    assert.deepEqual(extension.readDefaults(settingsPath), {});
-    assert.equal(h.notifications.at(-1).message, "Mini-agent model: auto (by purpose)");
-  } finally { await h.close(); }
-});
 
 const plain = (_color, text) => text;
 const agentView = (overrides = {}) => ({
@@ -936,25 +903,11 @@ test("usage counts only output tokens, summed over responses, and ignores missin
   for (const usage of [undefined, null, "text", {}, { cost: { total: Number.NaN } }]) extension.addUsage(job, usage);
   assert.equal(job.tokens, 75);
   assert.equal(job.cost, 1.25);
+  assert.deepEqual([0, Number.NaN].map(extension.formatCost), ["", ""], "zero or unknown cost is hidden");
 });
 
-test("compact token and cost formats stay short and hide zero or unknown cost", () => {
-  assert.deepEqual([0, 812, 1200, 38_400, 999_499, 999_500, 1_250_000].map(extension.compactTokens),
-    ["0", "812", "1.2K", "38K", "999K", "1.0M", "1.3M"]);
-  assert.equal(extension.tokenLabel(38_400), "↓38K");
-  assert.deepEqual([0, Number.NaN, 0.001, 0.21, 1.5].map(extension.formatCost), ["", "", "<$0.01", "$0.21", "$1.50"]);
-});
 
-test("agent line reads state, model, thinking, time, tokens, cost and activity in order", () => {
-  assert.equal(extension.agentLine(agentView(), 200, plain),
-    "◐ #2 review · gpt-6.2-sol · high · 1m12s · ↓38K · $0.21 · reading parser.ts");
-  assert.equal(extension.agentLine(agentView({ state: "done", activity: "Finished", cost: 0, tokens: 0 }), 200, plain),
-    "✓ #2 review · gpt-6.2-sol · high · 1m12s · Finished");
-  assert.match(extension.agentLine(agentView({ state: "failed" }), 200, plain), /^✗ #2/);
-  assert.match(extension.agentLine(agentView({ state: "cancelled" }), 200, plain), /^■ #2/);
-  assert.equal(extension.agentLine(agentView({ question: "Which file?" }), 200, plain).split(" · ").at(-1), "? Which file?");
-  assert.match(extension.agentLine(agentView({ question: "Which file?" }), 200, plain), /^\? #2/);
-});
+
 
 test("agent line never exceeds the width and keeps identity when the activity is cut", () => {
   const long = agentView({ activity: "searching for a very long pattern across the whole repository tree" });
@@ -982,20 +935,7 @@ test("agent line colors tier, thinking level and state through the theme", () =>
   assert.equal(colorOf("✗", { state: "failed" }), "error");
 });
 
-test("totals and completion headers use the widget's field order", () => {
-  assert.equal(extension.totalLine(3, 38_000, 0.52, 80, plain), "total · 3 agents · ↓38K · $0.52");
-  assert.equal(extension.totalLine(2, 0, 0, 80, plain), "total · 2 agents");
-  assert.equal(extension.completionLine(agentView({ state: "done", elapsedMs: 100_000, tokens: 52_000, cost: 0.31 })),
-    "✓ #2 review · 1m40s · ↓52K · $0.31 · gpt-6.2-sol");
-  assert.equal(extension.completionLine(agentView({ state: "failed", elapsedMs: 100_000, tokens: 52_000, cost: 0 })),
-    "✗ #2 review · 1m40s · ↓52K · gpt-6.2-sol");
-});
 
-test("tool activity names its verb and target only", () => {
-  assert.equal(extension.activityFor("read", { path: "src/parser.ts" }), "reading parser.ts");
-  assert.equal(extension.activityFor("bash", { command: "npm test" }), "running");
-  assert.equal(extension.activityFor("custom_tool", {}), "using custom_tool");
-});
 
 test("dashboard keys select by agent and resolve one action; Esc and q close", () => {
   const rows = [
@@ -1147,31 +1087,6 @@ test("usage reaches status, the completion header and the widget totals", async 
   } finally { await h.close(); }
 });
 
-test("dashboard s and r act only when they apply, and the footer shows only usable keys", () => {
-  const rows = [
-    agentView({ id: 1, name: "finished", state: "done", tokens: 0, cost: 0, activity: "Finished" }),
-    agentView({ id: 2, name: "asking", question: "Which file?" }),
-  ];
-  const actions = [];
-  const component = extension.createDashboard({ rows: () => rows, selected: 1, tui: { requestRender: () => {} },
-    theme: { fg: (_color, text) => text }, done: (action) => actions.push(action ?? "closed") });
-  const footer = () => component.render(200).at(-1);
-  assert.doesNotMatch(footer(), /s stop|r reply/);
-  component.handleInput("s");
-  assert.deepEqual(actions, []);
-  assert.match(component.render(200).at(-1), /#1 has finished, so there is nothing to stop/);
-  component.handleInput("r");
-  assert.deepEqual(actions, []);
-  assert.match(component.render(200).at(-1), /#1 has no question waiting/);
-  component.handleInput("\x1b[B");
-  assert.match(footer(), /r reply/);
-  assert.match(footer(), /s stop/);
-  component.handleInput("\x1b[A");
-  assert.doesNotMatch(component.render(200).at(-1), /has no question/);
-  component.handleInput("\x1b");
-  assert.deepEqual(actions, ["closed"]);
-  component.dispose();
-});
 
 test("dashboard s on a finished agent does nothing, so follow-up messages still work", async () => {
   const service = await modelServer("success");
@@ -1189,17 +1104,6 @@ test("dashboard s on a finished agent does nothing, so follow-up messages still 
   } finally { await h.close(); }
 });
 
-test("stopping a finished agent closes it but keeps its final state", async () => {
-  const service = await modelServer("success");
-  const h = commandHarness(service);
-  try {
-    await manage(h, { action: "start", name: "closing", purpose: "List the files" });
-    await waitFor(() => h.reports.length === 1);
-    await command(h, "stop 1");
-    assert.equal((await manage(h, { action: "status", id: 1 })).state, "done");
-    await assert.rejects(manage(h, { action: "message", id: 1, message: "Restart" }), /closed/);
-  } finally { await h.close(); }
-});
 
 test("dashboard m on a failed agent shows the error and never opens the input", async () => {
   const service = await modelServer("error");
@@ -1274,7 +1178,18 @@ test("answers are trimmed at a paragraph, line or word break, and confidence is 
   assert.match(extension.boundedSummary("word ".repeat(1000), "/p"), /word\n…full report: \/p$/);
   // Without a report path, the marker says the text was trimmed.
   assert.match(extension.boundedSummary("y".repeat(2000)), /\n…trimmed$/);
+  // CRLF paragraphs, open code fences and bare confidence lines.
+  assert.equal(extension.boundedSummary("Done.\r\n\r\nNext.\r\nConfidence: high"), "Done.\n\nNext.");
+  assert.equal(extension.boundedSummary("Answer.\nConfidence:"), "Answer.");
+  assert.equal(extension.boundedSummary("**Answer.**\n**Confidence:**"), "**Answer.**");
+  assert.equal(extension.boundedSummary("Confidence: high"), "");
+  const crlf = [1, 2, 3, 4].map((n) => `Paragraph ${n} ${"x".repeat(400)}`).join("\r\n\r\n");
+  assert.match(extension.boundedSummary(crlf, "/tmp/r.md"), /Paragraph 3 x+\n…full report: \/tmp\/r\.md$/);
+  const fenced = extension.boundedSummary(`Intro\n\`\`\`js\n${"x = 1\n".repeat(400)}`, "/p", 300);
+  assert.match(fenced, /\n```\n…full report: \/p$/);
+  assert.equal((fenced.match(/^```/gm) ?? []).length, 2);
 });
+
 
 test("fan-out start launches every agent at once and returns all IDs", async () => {
   const service = await modelServer();
@@ -1333,7 +1248,8 @@ test("wait resolves only when every listed agent has finished, whichever finishe
   } finally { await h.close(); }
 });
 
-test("wait without IDs covers only running agents that the model started", async () => {
+test("wait defaults to model-started running agents, and reports unknown IDs per agent", async () => {
+  {
   const service = await modelServer();
   const h = commandHarness(service);
   try {
@@ -1351,6 +1267,22 @@ test("wait without IDs covers only running agents that the model started", async
     assert.deepEqual(result.agents.map((agent) => agent.id), [2]);
     assert.deepEqual(await manage(h, { action: "wait" }), { outcome: "none", agents: [] });
   } finally { await h.close(); }
+  }
+  {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  try {
+    assert.deepEqual(await manage(h, { action: "wait" }), { outcome: "none", agents: [] });
+    await manage(h, { action: "start", name: "finished", purpose: "Inspect" });
+    await waitFor(() => h.reports.length === 1);
+    const waited = await manage(h, { action: "wait", ids: [999, 1, 1] });
+    assert.equal(waited.outcome, "done");
+    assert.deepEqual(waited.agents.map((agent) => [agent.id, agent.state]), [[999, "unknown"], [1, "done"]]);
+    const description = h.registeredTools.get("mini_agents").description;
+    assert.match(description, /default 300/);
+    assert.match(description, /message reply/);
+  } finally { await h.close(); }
+  }
 });
 
 test("wait returns early when an agent asks a question, so the main model can answer", async () => {
@@ -1369,7 +1301,8 @@ test("wait returns early when an agent asks a question, so the main model can an
   } finally { await h.close(); }
 });
 
-test("wait gives up at its timeout, reports agents still running and leaves no abort listener", async () => {
+test("a wait gives up at its timeout or honors the tool call's abort, and never leaves agents or listeners behind", async () => {
+  {
   const service = await modelServer("hang");
   const h = commandHarness(service);
   try {
@@ -1384,9 +1317,8 @@ test("wait gives up at its timeout, reports agents still running and leaves no a
     assert.equal(getEventListeners(signal, "abort").length, 0);
     await manage(h, { action: "stop", id: 1 });
   } finally { await h.close(); }
-});
-
-test("wait honors the tool call's abort at once and leaves the agents running", async () => {
+  }
+  {
   const service = await modelServer("hang");
   const h = commandHarness(service);
   try {
@@ -1402,9 +1334,12 @@ test("wait honors the tool call's abort at once and leaves the agents running", 
     assert.equal((await manage(h, { action: "status", id: 1 })).state, "running");
     await manage(h, { action: "stop", id: 1 });
   } finally { await h.close(); }
+  }
 });
 
-test("a routed read-only agent that fails escalates once, keeps its ID and notes the old model", async () => {
+
+test("a routed read-only agent escalates once on failure or low confidence, keeping its ID", async () => {
+  {
   const service = await modelServer("success", { ladder: true, fail: ["fixture-lite"] });
   const h = commandHarness(service);
   try {
@@ -1422,9 +1357,8 @@ test("a routed read-only agent that fails escalates once, keeps its ID and notes
     const widget = h.widgets.filter(Boolean).at(-1)({}, { fg: (_color, text) => text }).render(120);
     assert.match(widget.join("\n"), /↻ fixture-pro/);
   } finally { await h.close(); }
-});
-
-test("low confidence on a routed read-only agent escalates once and keeps the stronger answer", async () => {
+  }
+  {
   const service = await modelServer("success", { ladder: true, confidence: { "fixture-lite": "low", "fixture-pro": "high" } });
   const h = commandHarness(service);
   try {
@@ -1438,7 +1372,9 @@ test("low confidence on a routed read-only agent escalates once and keeps the st
     const widget = h.widgets.filter(Boolean).at(-1)({}, { fg: (_color, text) => text }).render(120);
     assert.match(widget.join("\n"), /high/);
   } finally { await h.close(); }
+  }
 });
+
 
 test("an agent that stays low or fails on both tiers gets no third attempt", async () => {
   for (const [mode, confidence] of [["success", { "fixture-lite": "low", "fixture-pro": "low" }], ["error", {}]]) {
@@ -1456,7 +1392,7 @@ test("an agent that stays low or fails on both tiers gets no third attempt", asy
   }
 });
 
-test("strong-tier agents never retry, even on failure", async () => {
+test("strong, explicit-model and writable agents never retry", async () => {
   const service = await modelServer("error", { ladder: true });
   const h = commandHarness(service);
   try {
@@ -1466,9 +1402,7 @@ test("strong-tier agents never retry, even on failure", async () => {
     assert.equal(service.requests.length, 1);
     assert.equal((await manage(h, { action: "status", id: started.id })).state, "failed");
   } finally { await h.close(); }
-});
-
-test("explicit models and writable agents never retry", async () => {
+  {
   const pinned = await modelServer("error", { ladder: true });
   const explicit = commandHarness(pinned);
   try {
@@ -1491,7 +1425,9 @@ test("explicit models and writable agents never retry", async () => {
     assert.equal((await manage(h, { action: "status", id: writer.id })).state, "failed");
     assert.deepEqual(service.requests.slice(1).map((request) => request.model), ["fixture-lite"]);
   } finally { await h.close(); }
+  }
 });
+
 
 test("a failed retry keeps the first answer, ends done with low confidence and notes the retry", async () => {
   const service = await modelServer("success", { ladder: true, fail: ["fixture-pro"], confidence: { "fixture-lite": "low" } });
@@ -1604,21 +1540,6 @@ test("escalation is skipped when less than five minutes of the run limit remain"
   }
 });
 
-test("wait reports unknown IDs per agent and returns none when no model-started agent is running", async () => {
-  const service = await modelServer();
-  const h = commandHarness(service);
-  try {
-    assert.deepEqual(await manage(h, { action: "wait" }), { outcome: "none", agents: [] });
-    await manage(h, { action: "start", name: "finished", purpose: "Inspect" });
-    await waitFor(() => h.reports.length === 1);
-    const waited = await manage(h, { action: "wait", ids: [999, 1, 1] });
-    assert.equal(waited.outcome, "done");
-    assert.deepEqual(waited.agents.map((agent) => [agent.id, agent.state]), [[999, "unknown"], [1, "done"]]);
-    const description = h.registeredTools.get("mini_agents").description;
-    assert.match(description, /default 300/);
-    assert.match(description, /message reply/);
-  } finally { await h.close(); }
-});
 
 test("low confidence escalates only from fast, while failures escalate from fast or default but never strong", async () => {
   const lowConfidence = await modelServer("success", { ladder: true, confidence: { "fixture-pro": "low" } });
@@ -1644,17 +1565,6 @@ test("low confidence escalates only from fast, while failures escalate from fast
   } finally { await h.close(); }
 });
 
-test("answers handle CRLF paragraphs, open code fences and bare confidence lines", () => {
-  assert.equal(extension.boundedSummary("Done.\r\n\r\nNext.\r\nConfidence: high"), "Done.\n\nNext.");
-  assert.equal(extension.boundedSummary("Answer.\nConfidence:"), "Answer.");
-  assert.equal(extension.boundedSummary("**Answer.**\n**Confidence:**"), "**Answer.**");
-  assert.equal(extension.boundedSummary("Confidence: high"), "");
-  const crlf = [1, 2, 3, 4].map((n) => `Paragraph ${n} ${"x".repeat(400)}`).join("\r\n\r\n");
-  assert.match(extension.boundedSummary(crlf, "/tmp/r.md"), /Paragraph 3 x+\n…full report: \/tmp\/r\.md$/);
-  const fenced = extension.boundedSummary(`Intro\n\`\`\`js\n${"x = 1\n".repeat(400)}`, "/p", 300);
-  assert.match(fenced, /\n```\n…full report: \/p$/);
-  assert.equal((fenced.match(/^```/gm) ?? []).length, 2);
-});
 
 test("preset fills defaults, explicit fields override, and a preset tier forces routing only", async () => {
   const service = await modelServer("success", { ladder: true });

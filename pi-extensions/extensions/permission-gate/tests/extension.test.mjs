@@ -100,18 +100,15 @@ test("plan mode allows read-only commands and markdown only", async () => {
 	assert.equal((await call("edit", { path: "src/a.ts" })).block, true);
 });
 
-test("default mode skips prompts for read-only commands", async () => {
+test("default mode skips prompts for read-only commands; legacy fullAuto behaves as safe mode", async () => {
 	const { call, ui } = await load({ userConfig: { mode: "default" } });
 	assert.equal(await call("bash", { command: "rg foo | head" }), undefined);
 	assert.equal(ui.prompts.length, 0);
 	await call("bash", { command: "npm install" });
 	assert.equal(ui.prompts.length, 1);
-});
-
-test("legacy fullAuto mode maps to safe mode", async () => {
-	const { call, ui } = await load({ userConfig: { mode: "fullAuto" } });
-	assert.equal(await call("bash", { command: "npm install" }), undefined);
-	assert.equal(ui.prompts.length, 0);
+	const legacy = await load({ userConfig: { mode: "fullAuto" } });
+	assert.equal(await legacy.call("bash", { command: "npm install" }), undefined);
+	assert.equal(legacy.ui.prompts.length, 0);
 });
 
 test("project config can tighten but not loosen, and needs trust", async () => {

@@ -14,7 +14,8 @@ const metadata = JSON.stringify(["PR title", "PR body", base, head, "owner/proje
 const diff = "diff --git a/file.py b/file.py\n--- a/file.py\n+++ b/file.py\n@@ -1 +1 @@\n-old\n+new\n";
 const snapshot = { ...parsePrMetadata(metadata), url, diffPath: "/tmp/pr.diff" };
 
-test("GitHub comments and threads retrieve Copilot feedback and resolution with fixed reads", async () => {
+test("GitHub reads use fixed, repository-scoped read operations for comments, threads, checks, runs, jobs and logs", async () => {
+  {
   const calls = [];
   const read = async (args, signal, cwd) => {
     calls.push({ args, signal, cwd });
@@ -36,9 +37,8 @@ test("GitHub comments and threads retrieve Copilot feedback and resolution with 
   assert.match(query, /isResolved isOutdated/);
   assert.match(query, /after:\$endCursor/);
   assert.ok(!query.includes("mutation"));
-});
-
-test("GitHub checks, runs, jobs and logs use fixed repository-scoped operations", async () => {
+  }
+  {
   const calls = [];
   const read = async (args) => {
     calls.push(args);
@@ -52,6 +52,7 @@ test("GitHub checks, runs, jobs and logs use fixed repository-scoped operations"
   assert.ok(calls.some((args) => args.includes(`repos/owner/project/actions/runs?head_sha=${head}&per_page=100`)));
   assert.ok(calls.some((args) => args.includes("repos/owner/project/actions/runs/42/jobs?per_page=100")));
   assert.deepEqual(calls.at(-1), ["run", "view", "42", "--repo", "owner/project", "--log"]);
+  }
 });
 
 test("GitHub reads validate requests, bound output and expose authentication errors", async () => {
@@ -67,16 +68,13 @@ test("GitHub reads validate requests, bound output and expose authentication err
   await assert.rejects(readGithubData(url, "reviews", undefined, 1, 200, undefined, undefined, async () => { throw new Error("gh authentication failed"); }), /authentication/);
 });
 
-test("PR target resolves links in prose without mistaking them for working-tree reviews", () => {
+test("PR targets: prose links and numbers resolve, local scopes never call GitHub, unresolvable current PR fails", async () => {
   assert.deepEqual(prTarget(`Review ${url}/files please`), { url, endpoint: "repos/owner/project/pulls/368" });
   assert.equal(prTarget("Review current uncommitted changes"), undefined);
   assert.throws(() => prTarget(`${url} and https://github.com/owner/project/pull/369`), /one PR/);
   assert.throws(() => prTarget("https://github.com/owner/project/pull/not-a-number"), /valid/);
   assert.throws(() => prTarget("https://github.com/owner/project/pull/368malformed"), /valid/);
   assert.equal(prTarget("Review the current PR"), undefined);
-});
-
-test("current PR and PR numbers resolve through gh in the project directory", async () => {
   for (const [task, expected] of [["skipper review the current PR", []], ["deep review PR #368", ["368"]]]) {
     const calls = [];
     const read = async (args, _signal, cwd) => {
@@ -84,18 +82,17 @@ test("current PR and PR numbers resolve through gh in the project directory", as
       if (args[0] === "pr" && args[1] === "view") return `${url}\n`;
       return args[0] === "api" ? metadata : diff;
     };
-
     const result = await readGithubPr(task, directory, "/project", undefined, read);
-
     assert.equal(result.url, url);
     assert.deepEqual(calls[0].args, ["pr", "view", ...expected, "--json", "url", "--jq", ".url"]);
     assert.equal(calls[0].cwd, "/project");
   }
-});
-
-test("unresolvable current PR fails instead of reviewing the working tree", async () => {
-  await assert.rejects(readGithubPr("review this PR", directory, "/project", undefined, async () => "\n"),
-    /Could not resolve/);
+  await assert.rejects(readGithubPr("review this PR", directory, "/project", undefined, async () => "\n"), /Could not resolve/);
+  let calls = 0;
+  const local = await readGithubPr("Review local changes", directory, undefined, undefined,
+    async () => { calls++; throw new Error("Unexpected GitHub call"); });
+  assert.equal(local, undefined);
+  assert.equal(calls, 0);
 });
 
 test("PR metadata rejects missing repos, invalid commit IDs, and file counts", () => {
@@ -134,17 +131,7 @@ test("PR download rejects incomplete diffs and propagates authentication failure
     async () => { throw new Error("gh is not authenticated"); }), /authenticated/);
 });
 
-test("local review scopes do not call GitHub", async () => {
-  let calls = 0;
-
-  const result = await readGithubPr("Review local changes", directory, undefined, undefined,
-    async () => { calls++; throw new Error("Unexpected GitHub call"); });
-
-  assert.equal(result, undefined);
-  assert.equal(calls, 0);
-});
-
-test("PR source reads pin the fork's head SHA and escape paths with query characters", async () => {
+test("PR source reads pin the commit in the right repository and escape paths with query characters", async () => {
   const commands = [];
   const read = async (args) => { commands.push(args); return "first\nsecond\nthird"; };
 
@@ -155,16 +142,11 @@ test("PR source reads pin the fork's head SHA and escape paths with query charac
   assert.ok(commands[0].includes(`repos/fork/project/contents/src/file%20%3F%23.py?ref=${head}`));
   assert.ok(commands[0].includes("GET"));
   assert.ok(!commands[0].includes("POST"));
-});
-
-test("base file reads use the base repository and commit", async () => {
   let endpoint;
-
   await readPrFile(snapshot, "file.py", "base", 1, 10, undefined, async (args) => {
     endpoint = args.find((arg) => arg.startsWith("repos/")); return "base source";
   });
-
-  assert.equal(endpoint, `repos/owner/project/contents/file.py?ref=${base}`);
+  assert.equal(endpoint, `repos/owner/project/contents/file.py?ref=${base}`, "base reads use the base repository and commit");
 });
 
 test("source reads reject traversal, binary data, oversized excerpts, and invalid ranges", async () => {

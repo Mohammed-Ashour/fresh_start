@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { default: latestModel, isBlocked, newerVersion, parseVersion } = await import("../index.ts");
+const { default: latestModel, isBlocked, newerVersion } = await import("../index.ts");
 
 const m = (provider, id, o = {}) => ({ provider, id, input: ["text", "image"], ...o });
 
@@ -22,11 +22,8 @@ test("newer version: same provider, same family, undated, inputs at least as wid
   assert.equal(newerVersion(family[1], family.slice(0, 4)), undefined);
   assert.equal(newerVersion(m("acme", "big"), family), undefined, "unversioned ids never move");
   assert.equal(newerVersion(family[0], [m("acme", "gpt-6.2-sol-20270101")]), undefined, "dated snapshots never count");
-});
-
-test("no cross-family move", () => {
-  assert.notEqual(newerVersion(family[0], family)?.id, "gpt-6.4-astra");
-  assert.equal(newerVersion(m("acme", "mid-3"), [m("acme", "mid-4-pro")]), undefined);
+  assert.notEqual(newerVersion(family[0], family)?.id, "gpt-6.4-astra", "no cross-family move");
+  assert.equal(newerVersion(m("acme", "mid-3"), [m("acme", "mid-4-pro")]), undefined, "no cross-family move");
 });
 
 test("Sonnet 5.5 is never the target, in any spelling", () => {
@@ -35,11 +32,6 @@ test("Sonnet 5.5 is never the target, in any spelling", () => {
   const current = m("anthropic", "claude-sonnet-5");
   assert.equal(newerVersion(current, [current, m("anthropic", "claude-sonnet-5-5")]), undefined);
   assert.equal(newerVersion(current, [current, m("anthropic", "claude-sonnet-5-6")])?.id, "claude-sonnet-5-6");
-});
-
-test("version parsing matches the mini-agents rules for routing prefixes and snapshots", () => {
-  assert.deepEqual(parseVersion("anthropic.claude-haiku-4-5-20251001-v1:0"), { family: "claude-haiku-#", version: [4, 5], dated: true });
-  assert.deepEqual(parseVersion("vendor/gpt-6.2-sol"), { family: "gpt-#-sol", version: [6, 2], dated: false });
 });
 
 function harness(models, current, { thinking = "xhigh" } = {}) {

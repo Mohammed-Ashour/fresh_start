@@ -24,13 +24,15 @@ execFileSync("git", ["init", "-q"], { cwd: project });
 const policy = createPolicy({ cwd: project, home, tempRoots: [join(root, "tmp")], env: { HOME: home } });
 const level = (command, cwd = project) => classifyCommand(policy, command, cwd).level;
 
+// One test per group. Every command is checked and all mismatches are reported together.
 function expectLevels(expected, cases) {
-	for (const command of cases) {
-		test(`${expected}: ${command.replace(/\n/g, "\\n")}`, () => {
+	test(`every command is ${expected}`, () => {
+		const mismatches = cases.flatMap((command) => {
 			const verdict = classifyCommand(policy, command, project);
-			assert.equal(verdict.level, expected, JSON.stringify(verdict.findings));
+			return verdict.level === expected ? [] : [`${command.replace(/\n/g, "\\n")} -> ${verdict.level} ${JSON.stringify(verdict.findings)}`];
 		});
-	}
+		assert.deepEqual(mismatches, []);
+	});
 }
 
 describe("bypasses of the old gate are closed", () => {
@@ -84,10 +86,14 @@ describe("secret paths are blocked in every spelling", () => {
 		"scp -i ~/.ssh/id_ed25519 a b:",
 		"security find-generic-password -s x -w",
 	]);
-	test("read tool", () => assert.equal(classifyRead(policy, "~/.ssh/id_ed25519", project)?.level, "block"));
-	test("read tool, relative path", () => assert.equal(classifyRead(policy, "../../.ssh/id_ed25519", project)?.level, "block"));
-	test("read tool, case variation", () => assert.equal(classifyRead(policy, "~/.SSH/id_ed25519", project)?.level, process.platform === "darwin" ? "block" : undefined));
-	test("write tool", () => assert.equal(classifyWrite(policy, "~/.ssh/authorized_keys", project)?.level, "block"));
+	test("read and write tools block secret paths, including relative and case-varied spellings", () => {
+		assert.deepEqual([
+			classifyRead(policy, "~/.ssh/id_ed25519", project)?.level,
+			classifyRead(policy, "../../.ssh/id_ed25519", project)?.level,
+			classifyRead(policy, "~/.SSH/id_ed25519", project)?.level,
+			classifyWrite(policy, "~/.ssh/authorized_keys", project)?.level,
+		], ["block", "block", process.platform === "darwin" ? "block" : undefined, "block"]);
+	});
 });
 
 describe("ordinary development work never asks", () => {
@@ -193,12 +199,16 @@ describe("discarding work only asks when there is work to lose", () => {
 
 describe("read-only detection for plan and default modes", () => {
 	const readOnly = (command) => classifyCommand(policy, command, project).readOnly;
-	for (const command of ["ls -la", "rg foo src | head", "git log --oneline -5", "cat a.txt | wc -l", "git branch", "find . -name '*.ts'", "echo x > /dev/null"]) {
-		test(`read-only: ${command}`, () => assert.equal(readOnly(command), true));
-	}
-	for (const command of ["echo x > a.txt", "sed -i '' s/a/b/ f", "find . -delete", "git commit -m x", "npm install", "ls; touch x", "cat a | tee b", "git branch -d x", "awk 'BEGIN{system(\"id\")}'"]) {
-		test(`not read-only: ${command}`, () => assert.equal(readOnly(command), false));
-	}
+	test("inspection commands are read-only", () => {
+		const misses = ["ls -la", "rg foo src | head", "git log --oneline -5", "cat a.txt | wc -l", "git branch", "find . -name '*.ts'", "echo x > /dev/null"]
+			.filter((command) => readOnly(command) !== true);
+		assert.deepEqual(misses, []);
+	});
+	test("writes, installs and code execution are not read-only", () => {
+		const misses = ["echo x > a.txt", "sed -i '' s/a/b/ f", "find . -delete", "git commit -m x", "npm install", "ls; touch x", "cat a | tee b", "git branch -d x", "awk 'BEGIN{system(\"id\")}'"]
+			.filter((command) => readOnly(command) !== false);
+		assert.deepEqual(misses, []);
+	});
 });
 
 describe("configuration", () => {

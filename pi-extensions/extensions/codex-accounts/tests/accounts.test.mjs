@@ -154,7 +154,7 @@ test('default selection, explicit switch, continuation and all-exhausted behavio
     assert.match(result.errorMessage, /No Codex accounts with available quota/);
 });
 
-test('quota before content retries another account once with same model and hooks', async t => {
+test('quota before content retries another account once, and exhausting every account gives one terminal error', async t => {
     const f = await fixture(t, { [CORE]: token('a'), 'codex-b': token('b') }); await f.accounts.migrate();
     const calls = [], hook = [];
     const send = (m, c, o) => {
@@ -170,6 +170,17 @@ test('quota before content retries another account once with same model and hook
     assert.equal(result.filter(e => e.type === 'done').length, 1);
     assert.equal(result.filter(e => e.type === 'error').length, 0);
     assert.equal(hook.length, 2);
+
+    // Every account exhausted: bounded tries, one terminal error, and nothing sent after an abort.
+    {
+        const g = await fixture(t, { [CORE]: token('a'), 'codex-b': token('b') }); await g.accounts.migrate();
+        let attempts = 0;
+        const exhausted = await collect(rotateStream(model, { messages: [] }, {}, g.accounts, () => { attempts++; return quota(); }, () => {}));
+        assert.equal(attempts, 2); assert.equal(exhausted.filter(e => e.type === 'error').length, 1);
+        const controller = new AbortController(); controller.abort();
+        const aborted = await rotateStream(model, { messages: [] }, { signal: controller.signal }, g.accounts, () => { throw new Error('must not send'); }, () => {}).result();
+        assert.equal(aborted.stopReason, 'aborted');
+    }
 });
 
 test('partial content, authentication errors, generic 429 and abort are never replayed', async t => {
@@ -187,16 +198,6 @@ test('partial content, authentication errors, generic 429 and abort are never re
         }, () => {}));
         assert.equal(calls, 1, mode); assert.equal(result.filter(e => e.type === 'error').length, 1, mode);
     }
-});
-
-test('all quota errors have bounded retries and exactly one terminal error; pre-abort sends nothing', async t => {
-    const f = await fixture(t, { [CORE]: token('a'), 'codex-b': token('b') }); await f.accounts.migrate();
-    let calls = 0;
-    const result = await collect(rotateStream(model, { messages: [] }, {}, f.accounts, () => { calls++; return quota(); }, () => {}));
-    assert.equal(calls, 2); assert.equal(result.filter(e => e.type === 'error').length, 1);
-    const controller = new AbortController(); controller.abort();
-    const aborted = await rotateStream(model, { messages: [] }, { signal: controller.signal }, f.accounts, () => { throw new Error('must not send'); }, () => {}).result();
-    assert.equal(aborted.stopReason, 'aborted');
 });
 
 test('actual extension registration has one OAuth login, preserves settings, and legacy aliases resolve core auth', async t => {
@@ -390,8 +391,8 @@ test('removing an account from a stale picker never deletes a newer native login
     await assert.rejects(f.accounts.remove(oldPickerChoice), /no longer saved/);
 });
 
-for (const mode of ['native login hook', '/codex add']) {
-    test(`archive failure offers retry without repeating OAuth: ${mode}`, async t => {
+test('archive failure offers retry without repeating OAuth, from either login path', async t => {
+    for (const mode of ['native login hook', '/codex add']) {
         const f = await fixture(t, { [CORE]: token('a') }); await f.accounts.migrate();
         let approvals = 0, archives = 0, prompts = 0;
         f.builtin.auth.oauth.login = async () => { approvals++; return token('b'); };
@@ -417,11 +418,11 @@ for (const mode of ['native login hook', '/codex add']) {
         assert.equal(f.store.credential(CORE).accountId, 'b');
         assert.equal(f.store.credential('codex-account-a').refresh, 'current-refresh-a');
         assert.deepEqual(f.store.accounts().map(a => a.accountId).sort(), ['a', 'b']);
-    });
-}
+    }
+});
 
-for (const mode of ['cancel', 'abort']) {
-    test(`archive retry dialog ${mode} preserves the previous login`, async t => {
+test('cancelling or aborting the archive retry dialog preserves the previous login', async t => {
+    for (const mode of ['cancel', 'abort']) {
         const f = await fixture(t, { [CORE]: token('a') }); await f.accounts.migrate();
         let approvals = 0, writes = 0;
         f.builtin.auth.oauth.login = async () => { approvals++; return token('b'); };
@@ -436,8 +437,8 @@ for (const mode of ['cancel', 'abort']) {
         assert.equal(readFileSync(f.store.authPath, 'utf8'), before);
         assert.equal(f.accounts.next, undefined);
         assert.deepEqual(f.store.accounts().map(a => a.accountId), ['a']);
-    });
-}
+    }
+});
 
 for (const failure of ['registry', 'credentials', 'notification']) {
     test(`legacy recovery ${failure} failure leaves polling armed and does not spam input errors`, async t => {

@@ -30,7 +30,7 @@ const route = (purpose, models = catalog, extra = {}) => pickModel({
   purpose, models, parent: catalog[1], contextTokens: 0, settings: settings(), ...extra,
 });
 
-test("versions parse generically from ids", () => {
+test("ids group into families: versions parse generically, sizes are not versions, snapshots collapse", () => {
   assert.deepEqual(parseVersion("claude-opus-4-8"), { family: "claude-opus-#", version: [4, 8], dated: false });
   assert.deepEqual(parseVersion("claude-haiku-4-5-20251001"), { family: "claude-haiku-#", version: [4, 5], dated: true });
   assert.deepEqual(parseVersion("gpt-6.2-sol"), { family: "gpt-#-sol", version: [6, 2], dated: false });
@@ -38,9 +38,6 @@ test("versions parse generically from ids", () => {
   assert.deepEqual(parseVersion("big"), { family: "big", version: [], dated: false });
   assert.equal(compareVersion([4, 10], [4, 9]) > 0, true);
   assert.equal(compareVersion([4], [4, 0]), 0);
-});
-
-test("real-world ids parse into the right families", () => {
   // Sizes are not versions.
   assert.deepEqual(parseVersion("gpt-oss-120b").version, []);
   assert.deepEqual(parseVersion("llama-3.1-8b"), { family: "llama-#-8b", version: [3, 1], dated: false });
@@ -59,6 +56,11 @@ test("real-world ids parse into the right families", () => {
   assert.deepEqual(latestPerFamily(snaps).map((x) => x.id).sort(), ["gemini-2.5-pro-preview-05-06", "grok-4"]);
 });
 
+test("ranking orders weakest to strongest", () => {
+  const acme = catalog.filter((x) => x.provider === "acme");
+  assert.deepEqual(rank(frontier(acme)).map((r) => [r.model.id, r.percentile]), [["mini-3", 0], ["mid-3", 0.5], ["flagship-3", 1]]);
+});
+
 test("legacy models drop out: older versions, dated snapshots, dominated chat models", () => {
   const acme = catalog.filter((x) => x.provider === "acme");
   assert.deepEqual(latestPerFamily(acme).map((x) => x.id).sort(), ["flagship-3", "mid-3", "mini-3", "old-chat"]);
@@ -68,11 +70,6 @@ test("legacy models drop out: older versions, dated snapshots, dominated chat mo
   // A flagship with a smaller window than a cheaper sibling stays (window is not capability).
   const tiers = [m("p", "x-6.2-sol", { contextWindow: 500_000, cost: { input: 2, output: 10 } }), m("p", "x-6.2-astra", { contextWindow: 272_000, cost: { input: 8, output: 40 } })];
   assert.equal(rank(tiers).at(-1).model.id, "x-6.2-astra");
-});
-
-test("ranking orders weakest to strongest", () => {
-  const acme = catalog.filter((x) => x.provider === "acme");
-  assert.deepEqual(rank(frontier(acme)).map((r) => [r.model.id, r.percentile]), [["mini-3", 0], ["mid-3", 0.5], ["flagship-3", 1]]);
 });
 
 test("GA beats preview on a full tie; shorter id wins otherwise; free tiers are detected", () => {
@@ -136,14 +133,11 @@ test("classification keeps strong, fast and default cases", () => {
   assert.equal(classify("list the files in src").tier, "fast");
 });
 
-test("pickModel: tiers map to models on the parent's provider", () => {
+test("pickModel: tiers map to models on the parent's provider, and thinking comes from the tier map and settings", () => {
   const pick = (purpose) => route(purpose).model.id;
   assert.equal(pick("debug the parser crash"), "flagship-3");
   assert.equal(pick("list the files in src"), "mini-3");
   assert.equal(pick("add a --verbose flag to the installer"), "mid-3");
-});
-
-test("pickModel: thinking comes from the tier map and settings", () => {
   const r = route("list the files in src");
   assert.equal(r.tier, "fast");
   assert.equal(r.thinking, "low");

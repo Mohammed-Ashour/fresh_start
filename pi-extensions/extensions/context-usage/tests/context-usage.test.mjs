@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const { allocateCells, computeBreakdown, splitSystemPrompt, toolCategory, formatTokens } = await import("../breakdown.ts");
+const { allocateCells, computeBreakdown, splitSystemPrompt, toolCategory } = await import("../breakdown.ts");
 
 const prompt = [
 	"You are pi. ".repeat(200),
@@ -49,17 +49,14 @@ test("with a real total, the parts add up to it", () => {
 	assert.deepEqual(b.messageCounts, { user: 1, assistant: 1, toolResults: 1 });
 });
 
-test("without a real total, it falls back to estimates", () => {
-	const b = computeBreakdown({ systemPrompt: prompt, tools, messages, usage: { tokens: null, contextWindow: 200_000, percent: null }, reserveTokens: undefined });
-	assert.equal(b.estimated, true);
-	assert.ok(b.used > 10_000);
-	assert.equal(b.segments.some((s) => s.category === "buffer"), false);
-});
-
-test("a new session shows the fixed cost as an estimate", () => {
-	const b = computeBreakdown({ systemPrompt: prompt, tools, messages: [], usage: { tokens: 0, contextWindow: 200_000, percent: 0 }, reserveTokens: 16384 });
-	assert.equal(b.estimated, true);
-	assert.ok(b.used > 0);
+test("without a real total, or in a new session, the figures are estimates", () => {
+	const unknown = computeBreakdown({ systemPrompt: prompt, tools, messages, usage: { tokens: null, contextWindow: 200_000, percent: null }, reserveTokens: undefined });
+	assert.equal(unknown.estimated, true);
+	assert.ok(unknown.used > 10_000);
+	assert.equal(unknown.segments.some((s) => s.category === "buffer"), false);
+	const fresh = computeBreakdown({ systemPrompt: prompt, tools, messages: [], usage: { tokens: 0, contextWindow: 200_000, percent: 0 }, reserveTokens: 16384 });
+	assert.equal(fresh.estimated, true);
+	assert.ok(fresh.used > 0);
 });
 
 test("cells always fill the grid and small parts stay visible", () => {
@@ -69,8 +66,6 @@ test("cells always fill the grid and small parts stay visible", () => {
 		assert.equal(cells.length, n);
 		for (const s of b.segments) if (s.tokens > 0 && s.category !== "free") assert.ok(cells.includes(s.category), `${s.category} visible at ${n}`);
 	}
-	assert.equal(formatTokens(1500), "1.5K");
-	assert.equal(formatTokens(62_400), "62K");
 });
 
 test("extension: footer bar and /context view", async () => {

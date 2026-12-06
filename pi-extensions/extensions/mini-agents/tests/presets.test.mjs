@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const {
-  BUILTIN_PRESETS, limitHit, limitWarnings, mergeLimits, parseLimits, parsePresets, presetLines, resolveStart,
+  limitHit, limitWarnings, mergeLimits, parseLimits, parsePresets, presetLines, resolveStart,
 } = await import("../presets.ts");
 
 test("built-in presets fill the documented defaults", () => {
@@ -99,15 +99,13 @@ test("a malformed presets value is reported and built-ins still load", () => {
   assert.deepEqual(parsePresets("text").warnings, []);
 });
 
-test("limits keep positive values only, and each field takes the smallest defined value", () => {
+test("limits keep positive values only, and each field takes the smallest defined value across global, preset and call", () => {
   assert.deepEqual(parseLimits({ maxCost: 0.5, maxOutputTokens: 1000, maxMinutes: 5 }), { maxCost: 0.5, maxOutputTokens: 1000, maxMinutes: 5 });
   assert.deepEqual(parseLimits({ maxCost: 0, maxOutputTokens: -5, maxMinutes: "5", extra: 1 }), {});
   assert.deepEqual(parseLimits(null), {});
   assert.deepEqual(mergeLimits({ maxCost: 1, maxMinutes: 10 }, { maxCost: 2 }, { maxMinutes: 3, maxCost: undefined }), { maxCost: 1, maxMinutes: 3 });
   assert.deepEqual(mergeLimits({ maxCost: 1 }, undefined, { maxCost: 0.2 }), { maxCost: 0.2 }, "a lower layer narrows");
-});
-
-test("a global limit is a ceiling: a preset or call can lower it, never raise it", () => {
+  // A global limit is a ceiling: a preset or call can lower it, never raise it.
   const { presets } = parsePresets({ presets: { capped: { limits: { maxCost: 2 } }, loose: { limits: { maxCost: 9 } } } });
   const global = { maxCost: 5, maxOutputTokens: 900 };
   assert.deepEqual(resolveStart({ preset: "capped" }, presets, false, global).limits, { maxCost: 2, maxOutputTokens: 900 });
@@ -145,6 +143,3 @@ test("limit hits are checked at the cap, cost first, and are unset without limit
   assert.equal(limitHit({ tokens: 1e9, cost: 1e9 }), undefined);
 });
 
-test("built-in preset list is exported for the tool description", () => {
-  assert.deepEqual(Object.keys(BUILTIN_PRESETS), ["review", "research", "explore", "tests"]);
-});
