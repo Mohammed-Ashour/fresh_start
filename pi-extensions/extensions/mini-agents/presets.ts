@@ -151,7 +151,7 @@ export interface ResolvedStart {
 
 /**
  * Applies a preset under explicit fields: a field given in the call wins, then the preset, then the
- * default. Limits merge global, then preset, then call. Idempotent on its own output.
+ * default. Limits merge global, then preset, then call. Output-token caps require a global cap.
  * Throws only for an unknown preset name, which the caller reports as a bad request.
  */
 export function resolveStart(input: StartInput, presets: PresetMap, webInstalled: boolean, globalLimits: Limits = {}): ResolvedStart {
@@ -160,13 +160,15 @@ export function resolveStart(input: StartInput, presets: PresetMap, webInstalled
   }
   const preset: Preset = input.preset === undefined ? {} : presets[input.preset]!;
   const readOnly = input.readOnly ?? preset.readOnly ?? true;
+  const limits = mergeLimits(globalLimits, preset.limits, parseLimits(input.limits));
+  if (globalLimits.maxOutputTokens === undefined) delete limits.maxOutputTokens;
   return {
     preset: input.preset,
     readOnly,
     web: input.web ?? (!!preset.web && webInstalled),
     tools: input.tools ?? (readOnly ? undefined : preset.tools),
     model: input.model ?? preset.model,
-    limits: mergeLimits(globalLimits, preset.limits, parseLimits(input.limits)),
+    limits,
     tier: preset.tier,
     instructions: preset.instructions,
   };

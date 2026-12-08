@@ -98,6 +98,28 @@ test("limits keep positive values only, and each field takes the smallest define
   assert.deepEqual(resolveStart({}, presets, false, global).limits, global);
 });
 
+test("output token limits from presets and calls are ignored while the global setting is off", () => {
+  const { presets } = parsePresets({ presets: { capped: { limits: { maxOutputTokens: 50, maxCost: 2 } } } });
+  for (const global of [undefined, {}, parseLimits({ maxOutputTokens: 0 }), parseLimits({ maxOutputTokens: "off" })]) {
+    for (const input of [{ preset: "capped" }, { limits: { maxOutputTokens: 25, maxMinutes: 5 } },
+      { preset: "capped", limits: { maxOutputTokens: 25, maxMinutes: 5 } }]) {
+      const limits = resolveStart(input, presets, false, global).limits;
+      assert.equal(limits.maxOutputTokens, undefined);
+      assert.equal(limits.maxCost, input.preset ? 2 : undefined);
+      assert.equal(limits.maxMinutes, input.limits?.maxMinutes);
+    }
+  }
+});
+
+test("enabled output token limits keep the smallest global, preset and call value", () => {
+  const { presets } = parsePresets({ presets: { capped: { limits: { maxOutputTokens: 50 } } } });
+  const global = { maxOutputTokens: 100 };
+  assert.equal(resolveStart({}, presets, false, global).limits.maxOutputTokens, 100);
+  assert.equal(resolveStart({ preset: "capped" }, presets, false, global).limits.maxOutputTokens, 50);
+  assert.equal(resolveStart({ limits: { maxOutputTokens: 200 } }, presets, false, global).limits.maxOutputTokens, 100);
+  assert.equal(resolveStart({ preset: "capped", limits: { maxOutputTokens: 25 } }, presets, false, global).limits.maxOutputTokens, 25);
+});
+
 test("a preset with invalid limit fields keeps its valid ones and warns about the rest", () => {
   const set = parsePresets({ presets: { fine: { tier: "fast", limits: { maxCost: -1, maxMinutes: 5 } } } });
   assert.deepEqual(set.presets.fine.limits, { maxMinutes: 5 });
