@@ -1181,6 +1181,7 @@ test("an output token limit stops the run and keeps the answer in the dashboard 
   const service = await modelServer("success");
   const h = commandHarness(service);
   try {
+    await command(h, "config limit maxOutputTokens 100");
     const started = await manage(h, { action: "start", name: "wordy", purpose: "Inspect the parser", limits: { maxOutputTokens: 50 } });
     await waitFor(() => h.reports.length === 1);
     assert.equal((await manage(h, { action: "status", id: started.id })).state, "done");
@@ -1232,6 +1233,33 @@ test("global limits apply to every start, and a call can lower but not raise the
     const loose = await manage(h, { action: "start", name: "loose", purpose: "Inspect the parser", limits: { maxOutputTokens: 1000 } });
     await waitFor(() => h.reports.length === 2);
     assert.equal((await manage(h, { action: "status", id: loose.id })).note, "stopped at limit: output tokens 50", "the ceiling holds");
+  } finally { await h.close(); }
+});
+
+test("turning output tokens off ignores preset and per-call caps on subsequent starts", async () => {
+  const service = await modelServer("success");
+  const h = commandHarness(service);
+  const settingsPath = join(h.agentDir, "mini-agents-models.json");
+  writeFileSync(settingsPath, JSON.stringify({
+    limits: { maxOutputTokens: 50, maxCost: 10 },
+    presets: { capped: { limits: { maxOutputTokens: 25 } } },
+  }));
+  try {
+    await command(h, "config limit maxOutputTokens off");
+    const saved = JSON.parse(readFileSync(settingsPath, "utf8"));
+    assert.deepEqual(saved.limits, { maxCost: 10 });
+    const started = await manage(h, { action: "start", agents: [
+      { name: "preset", purpose: "Inspect the parser", preset: "capped" },
+      { name: "call", purpose: "Inspect the parser", limits: { maxOutputTokens: 25 } },
+    ] });
+    await waitFor(() => h.reports.length === 2);
+    for (const agent of started) {
+      const status = await manage(h, { action: "status", id: agent.id });
+      assert.equal(status.state, "done");
+      assert.equal(status.note, undefined);
+      assert.match(status.summary, /No actionable findings/);
+    }
+    assert.equal(service.requests.length, 2);
   } finally { await h.close(); }
 });
 

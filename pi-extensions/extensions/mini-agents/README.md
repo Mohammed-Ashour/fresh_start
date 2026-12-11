@@ -58,7 +58,11 @@ Optional `limits` stop an agent that uses too much:
 | `maxOutputTokens` | Output tokens, the same count as `↓` |
 | `maxMinutes` | Minutes for one execution. Capped at the 30-minute run limit, so it never raises it. Under five minutes it also means no escalation retry, since a retry needs five minutes left |
 
-Limits can be set globally (`/mini-agents config limit`, or the settings panel), in a preset, or per call. A global limit is a ceiling: each field takes the smallest defined value among global, preset and call, so a preset or call can lower it but never raise it. Cost and output tokens are checked after each model response, so the response that crosses the limit is kept and the run stops after it. Tokens and cost add up across a run.
+Limits can be set globally (`/mini-agents config limit`, or the settings panel), in a preset, or per call. An enabled global limit is a ceiling: each field takes the smallest defined value among global, preset and call, so a preset or call can lower it but never raise it.
+
+The global output-token setting also controls whether output-token caps are allowed. When it is off or unset, preset and per-call `maxOutputTokens` values are ignored. Enable it with `/mini-agents config limit maxOutputTokens 50000` to allow caps up to that ceiling. `/mini-agents config limit maxOutputTokens off`, or clearing its panel value, disables output-token caps for subsequent starts. Existing runs keep their resolved limits. Cost and minute limits still accept preset and per-call values without a global cap.
+
+Cost and output tokens are checked after each model response, so the response that crosses the limit is kept and the run stops after it. Tokens and cost add up across a run.
 
 When a limit is reached, the child is aborted like a cancel, keeps the answer it has, and the run ends:
 
