@@ -62,7 +62,7 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 | `kubernetes` | Docker Desktop, lazydocker, kubectl, Helm, Minikube, K9s |
 | `cli-tools` | bat, eza, ripgrep, zellij |
 | `pi-extensions` | ask-questions, latest-model, context-usage, exit-command, permission-gate, share-local, codex-accounts, diff-review, diff-review-web, mini-agents, pi-web-access |
-| `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, mo-presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-review-guide, pr-splitter, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-core, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
+| `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, mo-presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-description, pr-review-guide, pr-splitter, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-core, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
 
 ## Pi Skills
 
@@ -101,6 +101,7 @@ Existing `~/.p10k.zsh` files are preserved. Installing the item sets the `ZSH_TH
 | `ponytail` | Force the laziest solution that actually works |
 | `ponytail-audit` | Whole-repo audit for over-engineering |
 | `ponytail-review` | Code review focused on over-engineering |
+| `pr-description` | Verification-based PR descriptions with risk-scaled evidence and GitHub-hosted visuals |
 | `pr-review-guide` | Reviewer guide for long or hard-to-review PRs |
 | `pr-splitter` | Split oversized PRs into smaller scoped PRs |
 | `review-story` | Concise narrative walkthrough of PR changes |
