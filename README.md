@@ -209,7 +209,7 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 - read-only by default; `--write` adds the parent's callable tools with live permission checks in the shared checkout
 - `--web` adds pi-web-access; `--pr` pins a committed PR snapshot through authenticated `gh`
 - `--context` includes the parent conversation; `config model` saves one model default, or `auto (by purpose)`
-- presets (`--preset review|research|explore|tests`, or your own in `mini-agents-models.json`) fill in defaults for an agent; per-agent `limits` on cost, output tokens or minutes stop a run gracefully and keep its answer
+- presets (`--preset review|research|explore|tests`, or your own in `mini-agents-models.json`) fill in defaults for an agent; per-agent `limits` on cost, output tokens or minutes stop a run gracefully and keep its answer. Output-token caps require an enabled global token limit; off ignores preset and per-call token caps
 - without a saved or explicit model, each agent gets a model and thinking level from its purpose (`/mini-agents config` sets the model, routing, budget, thinking, blocked models and limits in one panel; Sonnet 5.5 is always blocked)
 - your enabled skills drive the work; results and questions appear in the chat
 - see `pi-extensions/extensions/mini-agents/README.md`

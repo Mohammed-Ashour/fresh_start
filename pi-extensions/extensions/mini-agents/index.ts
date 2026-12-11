@@ -1423,7 +1423,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
   const presetNames = Object.keys(presetConfig().set.presets).join(", ");
   const limitsSchema = Type.Object({
     maxCost: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "USD; stops the agent once reached, after a response" })),
-    maxOutputTokens: Type.Optional(Type.Integer({ minimum: 1, description: "output tokens; stops after the response that reaches it" })),
+    maxOutputTokens: Type.Optional(Type.Integer({ minimum: 1, description: "output tokens; ignored when the global output-token setting is off; otherwise stops after the response that reaches it" })),
     maxMinutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "minutes; capped at the 30-minute run limit" })),
   });
   const presetFields = {
