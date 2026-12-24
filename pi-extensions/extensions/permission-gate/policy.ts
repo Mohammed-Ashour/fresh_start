@@ -485,13 +485,23 @@ class ShellParser {
 		this.pending = [];
 	}
 
-	/** Find `$(...)` and backticks in heredoc bodies, which run even though the body is data. */
+	/** Find `$(...)` and backticks in heredoc bodies, which run even though the body is data.
+	 *  Quote-aware: single-quoted and escaped substitutions are literal, not executed. */
 	private collectSubs(text: string) {
 		const inner = new ShellParser(text, this.vars, this.env, this.home);
+		let inSingle = false;
+		let inDouble = false;
 		while (inner.i < text.length) {
 			const c = text[inner.i];
-			if (c === "\\") inner.i += 2;
-			else if (c === "$" || c === "`") inner.readDollar();
+			if (c === "\\") { inner.i += 2; continue; }
+			if (inSingle) {
+				if (c === "\'") inSingle = false;
+				inner.i++;
+				continue;
+			}
+			if (c === "\'" && !inDouble) { inSingle = true; inner.i++; continue; }
+			if (c === "\"" && !inSingle) { inDouble = !inDouble; inner.i++; continue; }
+			if ((c === "$" || c === "`") && !inSingle) inner.readDollar();
 			else inner.i++;
 		}
 		this.subs.push(...inner.subs);
@@ -612,12 +622,16 @@ class ShellParser {
 		const n = s[this.i + 1];
 		if (n === "(" && s[this.i + 2] === "(") {
 			this.i += 3;
+			const start = this.i;
 			let depth = 2;
 			while (this.i < s.length && depth > 0) {
 				if (s[this.i] === "(") depth++;
 				else if (s[this.i] === ")") depth--;
 				this.i++;
 			}
+			// Bash executes command substitutions inside arithmetic expansion.
+			const inner = s.slice(start, depth === 0 ? Math.max(start, this.i - 2) : this.i);
+			this.collectSubs(inner);
 			return { text: "0", dynamic: true };
 		}
 		if (n === "(") {
@@ -639,6 +653,8 @@ class ShellParser {
 				const value = this.lookup(body);
 				if (value !== undefined) return { text: value, dynamic: false };
 			}
+			// Bash executes command substitutions inside parameter expansion.
+			this.collectSubs(body);
 			return { text: "${" + body + "}", dynamic: true };
 		}
 		const name = NAME_RE.exec(s.slice(this.i + 1));
