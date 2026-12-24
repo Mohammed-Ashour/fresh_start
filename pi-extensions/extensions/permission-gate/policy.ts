@@ -495,12 +495,13 @@ class ShellParser {
 		let inDouble = false;
 		while (inner.i < text.length) {
 			const c = text[inner.i];
-			if (c === "\\") { inner.i += 2; continue; }
+			// Inside single quotes, backslash is literal — check quote state first.
 			if (quoteAware && inSingle) {
 				if (c === "\'") inSingle = false;
 				inner.i++;
 				continue;
 			}
+			if (c === "\\") { inner.i += 2; continue; }
 			if (quoteAware && c === "\'" && !inDouble) { inSingle = true; inner.i++; continue; }
 			if (quoteAware && c === "\"" && !inSingle) { inDouble = !inDouble; inner.i++; continue; }
 			if ((c === "$" || c === "`") && !(quoteAware && inSingle)) inner.readDollar();
