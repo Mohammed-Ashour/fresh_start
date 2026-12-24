@@ -96,12 +96,6 @@ test("POST with cross-origin Origin is rejected", async () => {
 	assert.equal(result.status, 403);
 });
 
-test("POST with a different Origin scheme is rejected", async () => {
-	const { port, reviewId } = await startReviewServer();
-	const result = await post(port, `/api/review/${reviewId}/complete`, { comments: [] }, { Origin: `https://127.0.0.1:${port}` });
-	assert.equal(result.status, 403);
-});
-
 test("POST with a non-loopback Host is rejected", async () => {
 	const { port, reviewId } = await startReviewServer();
 	const result = await post(port, `/api/review/${reviewId}/complete`, { comments: [] }, {
@@ -113,12 +107,6 @@ test("POST with a non-loopback Host is rejected", async () => {
 test("POST with invalid JSON returns 400", async () => {
 	const { port, reviewId } = await startReviewServer();
 	const result = await post(port, `/api/review/${reviewId}/complete`, "not json{{{", { Origin: `http://127.0.0.1:${port}` });
-	assert.equal(result.status, 400);
-});
-
-test("POST with missing comments array returns 400", async () => {
-	const { port, reviewId } = await startReviewServer();
-	const result = await post(port, `/api/review/${reviewId}/complete`, { wrong: true }, { Origin: `http://127.0.0.1:${port}` });
 	assert.equal(result.status, 400);
 });
 

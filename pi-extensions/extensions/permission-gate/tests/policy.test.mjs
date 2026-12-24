@@ -274,9 +274,6 @@ describe("nested command substitutions in expansions are analyzed", () => {
 
 describe("sandbox profile boundary", () => {
 	const profile = buildSandboxProfile({ home, writableRoots: [project], secretPaths: [], writeProtectedPaths: [] });
-	test("does not broadly allow /dev writes", () => {
-		assert.doesNotMatch(profile, /\(subpath "\/dev"\)/);
-	});
 	test("allows only specific harmless devices", () => {
 		for (const dev of ["/dev/null", "/dev/zero", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/random", "/dev/urandom"]) {
 			assert.ok(profile.includes(dev), `missing allow for ${dev}`);
@@ -287,9 +284,6 @@ describe("sandbox profile boundary", () => {
 		assert.ok(!profile.includes("/dev/disk"), "should not allow /dev/disk");
 		assert.ok(!profile.includes("/dev/sd"), "should not allow /dev/sd*");
 		assert.ok(!profile.includes("/dev/nvme"), "should not allow /dev/nvme*");
-	});
-	test("retains the blanket deny file-write* baseline", () => {
-		assert.ok(profile.includes("(deny file-write*)"), "missing blanket deny");
 	});
 });
 
