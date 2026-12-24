@@ -319,15 +319,25 @@ function renderAppHtml(review: ReviewRecord): string {
 </html>`;
 }
 
+const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
+
 async function readRequestBody(request: IncomingMessage): Promise<string> {
 	return new Promise((resolve, reject) => {
-		let data = "";
-		request.setEncoding("utf8");
-		request.on("data", (chunk) => {
-			data += chunk;
+		const chunks: Buffer[] = [];
+		let size = 0;
+		let rejected = false;
+		request.on("data", (chunk: Buffer) => {
+			if (rejected) return; // keep draining so the 413 response can be sent
+			size += chunk.length;
+			if (size > MAX_BODY_BYTES) {
+				rejected = true;
+				reject(Object.assign(new Error("Request body too large"), { statusCode: 413 }));
+				return;
+			}
+			chunks.push(chunk);
 		});
-		request.on("end", () => resolve(data));
-		request.on("error", reject);
+		request.on("end", () => { if (!rejected) resolve(Buffer.concat(chunks).toString("utf8")); });
+		request.on("error", (err) => { if (!rejected) reject(err); });
 	});
 }
 
@@ -371,47 +381,94 @@ export default function diffReviewWebExtension(pi: ExtensionAPI) {
 		}
 
 		server = createServer(async (request, response) => {
-			const url = new URL(request.url ?? "/", "http://127.0.0.1");
-			const match = url.pathname.match(/^\/review\/([^/]+)$/);
-			const completeMatch = url.pathname.match(/^\/api\/review\/([^/]+)\/complete$/);
-
-			if (request.method === "GET" && url.pathname === "/app.js") {
-				response.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
-				response.end(CLIENT_APP_JS);
-				return;
-			}
-
-			if (request.method === "GET" && match) {
-				const review = reviews.get(match[1] ?? "");
-				if (!review) {
-					html(response, 404, "<h1>Review not found</h1>");
+			try {
+				const host = request.headers.host ?? "";
+				let loopback = false;
+				try { loopback = new URL(`http://${host}`).hostname === "127.0.0.1"; } catch {}
+				if (!loopback) {
+					json(response, 403, { error: "Non-loopback Host blocked" });
 					return;
 				}
-				html(response, 200, renderAppHtml(review));
-				return;
-			}
+				const url = new URL(request.url ?? "/", "http://127.0.0.1");
+				const match = url.pathname.match(/^\/review\/([^/]+)$/);
+				const completeMatch = url.pathname.match(/^\/api\/review\/([^/]+)\/complete$/);
 
-			if (request.method === "POST" && completeMatch) {
-				const review = reviews.get(completeMatch[1] ?? "");
-				if (!review) {
-					json(response, 404, { error: "Review not found" });
+				if (request.method === "GET" && url.pathname === "/app.js") {
+					response.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+					response.end(CLIENT_APP_JS);
 					return;
 				}
-				if (!activeCtx || activeSessionFile !== review.sessionFile) {
-					json(response, 409, { error: "The originating pi session is no longer active. Start the review again from pi." });
+
+				if (request.method === "GET" && match) {
+					const review = reviews.get(match[1] ?? "");
+					if (!review) {
+						html(response, 404, "<h1>Review not found</h1>");
+						return;
+					}
+					html(response, 200, renderAppHtml(review));
 					return;
 				}
-				const rawBody = await readRequestBody(request);
-				const body = JSON.parse(rawBody || "{}") as ReviewSubmitBody;
-				const draft = buildReviewDraft(body.comments ?? []);
-				activeCtx.ui.setEditorText(draft);
-				activeCtx.ui.notify("Web review loaded into the pi editor. Press Enter there to send it.", "info");
-				reviews.delete(review.id);
-				json(response, 200, { message: "Review loaded into pi. Go back to pi and press Enter." });
-				return;
-			}
 
-			json(response, 404, { error: "Not found" });
+				if (request.method === "POST" && completeMatch) {
+					// Same-origin check: the review UUID is the capability, but a cross-origin
+					// page must not be able to post to it. Browsers send Origin on POST.
+					const origin = request.headers.origin;
+					if (origin && origin !== `http://${host}`) {
+						json(response, 403, { error: "Cross-origin request blocked" });
+						return;
+					}
+
+					const review = reviews.get(completeMatch[1] ?? "");
+					if (!review) {
+						json(response, 404, { error: "Review not found" });
+						return;
+					}
+					if (!activeCtx || activeSessionFile !== review.sessionFile) {
+						json(response, 409, { error: "The originating pi session is no longer active. Start the review again from pi." });
+						return;
+					}
+
+					let rawBody: string;
+					try {
+						rawBody = await readRequestBody(request);
+					} catch (error) {
+						const tooLarge = (error as { statusCode?: number }).statusCode === 413;
+						json(response, tooLarge ? 413 : 400, { error: tooLarge ? "Request body too large" : "Could not read request body" });
+						return;
+					}
+
+					let body: ReviewSubmitBody;
+					try {
+						body = JSON.parse(rawBody || "{}") as ReviewSubmitBody;
+					} catch {
+						json(response, 400, { error: "Invalid JSON body" });
+						return;
+					}
+
+					if (!body || typeof body !== "object" || !Array.isArray(body.comments)) {
+						json(response, 400, { error: "Invalid body: expected { comments: [...] }" });
+						return;
+					}
+					for (const comment of body.comments) {
+						if (!comment || typeof comment !== "object" || typeof comment.filePath !== "string" || typeof comment.blockHeader !== "string" || typeof comment.text !== "string" || !["context", "add", "remove", "range"].includes(comment.lineKind)) {
+							json(response, 400, { error: "Invalid comment entry" });
+							return;
+						}
+					}
+
+					const draft = buildReviewDraft(body.comments);
+					activeCtx.ui.setEditorText(draft);
+					activeCtx.ui.notify("Web review loaded into the pi editor. Press Enter there to send it.", "info");
+					reviews.delete(review.id);
+					json(response, 200, { message: "Review loaded into pi. Go back to pi and press Enter." });
+					return;
+				}
+
+				json(response, 404, { error: "Not found" });
+			} catch {
+				if (!response.headersSent) json(response, 500, { error: "Internal server error" });
+				else if (!response.writableEnded) response.end();
+			}
 		});
 
 		await new Promise<void>((resolve) => {
