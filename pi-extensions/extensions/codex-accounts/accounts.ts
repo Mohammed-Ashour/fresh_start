@@ -181,6 +181,13 @@ export class Accounts {
         try {
             await this.runtime.logout(account.providerId);
             logoutSucceeded = true;
+            // Re-snapshot remaining credentials after logout completes. A concurrent
+            // quota poll may have refreshed tokens during the logout await; rolling
+            // back to the pre-logout snapshot would restore stale refresh tokens.
+            for (const [providerId] of remainingCredentials) {
+                const fresh = this.store.credential(providerId);
+                if (fresh) remainingCredentials.set(providerId, fresh);
+            }
             const remainingAccounts = this.store.accounts();
             this.store.update(state => {
                 delete state.accounts[account.id];
