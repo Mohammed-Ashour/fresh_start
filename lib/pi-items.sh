@@ -99,15 +99,20 @@ state_remove() {
 
 # pi_record INDEX: records the repository hash of an item as the installed state.
 pi_record() {
-    local i=$1 file name temporary
+    local i=$1 file name temporary hash
     file="$(pi_state_file "${C_KIND[i]}")"
     name="$(basename "${C_SOURCE[i]}")"
     temporary="$file.$$.tmp"
-    mkdir -p "$(dirname "$file")"
+    mkdir -p "$(dirname "$file")" || return 1
+    hash="$(hash_item "$(pi_source_path "$i")")" || { rm -f "$temporary"; return 1; }
     {
         [[ -f "$file" ]] && awk -F '\t' -v key="$name" '$1 != key' "$file"
-        printf '%s\t%s\n' "$name" "$(hash_item "$(pi_source_path "$i")")"
-    } > "$temporary" && mv "$temporary" "$file"
+        printf '%s\t%s\n' "$name" "$hash"
+    } > "$temporary" || { rm -f "$temporary"; return 1; }
+    if ! mv "$temporary" "$file"; then
+        rm -f "$temporary"
+        return 1
+    fi
 }
 
 # pi_state INDEX: prints new | current | update | changed.
@@ -293,13 +298,61 @@ pi_run() {
     [[ "$DRY_RUN" == true ]] && verb="$dry_verb"
     if [[ "$DRY_RUN" != true ]]; then
         mkdir -p "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }
-        rm -rf "${target_path:?}"
-        if ! cp -R "$source_path" "$target_path"; then
+        # Stage temp files in a hidden directory next to the target, outside the discovery root.
+        # Verify same filesystem so mv stays an atomic rename, not copy+delete.
+        local staging_dir="$(dirname "$target_dir")/.staging"
+        mkdir -p "$staging_dir" || { RESULT_FAILED+=("$name"); return 1; }
+        local target_dev staging_dev
+        target_dev=$(stat -f %d "$target_dir" 2>/dev/null || stat -c %d "$target_dir" 2>/dev/null)
+        staging_dev=$(stat -f %d "$staging_dir" 2>/dev/null || stat -c %d "$staging_dir" 2>/dev/null)
+        if [[ -z "$target_dev" || -z "$staging_dev" ]]; then
+            ui_row "✗" "$UI_RED" "$name" "cannot verify filesystem" "stat failed; refusing non-atomic move"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        if [[ "$target_dev" != "$staging_dev" ]]; then
+            ui_row "✗" "$UI_RED" "$name" "cross-device staging" "$target_dir is on a different volume"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        local tmp_path="$staging_dir/.${target_name}.tmp.$$"
+        local old_path="$staging_dir/.${target_name}.old.$$"
+        rm -rf "$tmp_path" "$old_path"
+        if ! cp -R "$source_path" "$tmp_path"; then
+            rm -rf "$tmp_path"
             ui_row "✗" "$UI_RED" "$name" "copy failed" "$target_path"
             RESULT_FAILED+=("$name")
             return 1
         fi
-        pi_record "$i"
+        # Preserve the old item until the replacement is in place; rename within the same directory is atomic.
+        if [[ -e "$target_path" || -L "$target_path" ]]; then
+            if ! mv "$target_path" "$old_path"; then
+                rm -rf "$tmp_path"
+                ui_row "✗" "$UI_RED" "$name" "replace failed" "$target_path"
+                RESULT_FAILED+=("$name")
+                return 1
+            fi
+        fi
+        if ! mv "$tmp_path" "$target_path"; then
+            [[ -e "$old_path" || -L "$old_path" ]] && mv "$old_path" "$target_path"
+            rm -rf "$tmp_path"
+            ui_row "✗" "$UI_RED" "$name" "replace failed" "$target_path"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        if ! pi_record "$i"; then
+            rm -rf "$target_path"
+            if [[ -e "$old_path" || -L "$old_path" ]]; then
+                if ! mv "$old_path" "$target_path"; then
+                    ui_warn "could not restore $target_path; previous item remains at $old_path"
+                fi
+            fi
+            rm -f "$tmp_path"
+            ui_row "✗" "$UI_RED" "$name" "state record failed" "$target_path"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        rm -rf "$old_path"
         # shellcheck disable=SC2034  # read by setup for the next-step hint
         PI_CHANGED=true
     fi

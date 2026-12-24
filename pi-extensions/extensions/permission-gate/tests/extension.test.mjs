@@ -130,6 +130,17 @@ test("the agent cannot quietly edit the gate or project extensions", async () =>
 	assert.equal(ui.prompts.length, 1);
 });
 
+test("nested command substitutions in expansions are blocked in plan and default modes", async () => {
+	const plan = await load({ userConfig: { mode: "plan" } });
+	assert.equal((await plan.call("bash", { command: "echo $(( $(touch /tmp/x) ))" })).block, true);
+	assert.equal((await plan.call("bash", { command: "echo ${x:-$(touch /tmp/x)}" })).block, true);
+	assert.equal((await plan.call("bash", { command: "echo $(( `touch /tmp/x` ))" })).block, true);
+
+	const def = await load({ userConfig: { mode: "default" } });
+	assert.equal((await def.call("bash", { command: "echo $(( $(touch /tmp/x) ))" })).block, true);
+	assert.equal((await def.call("bash", { command: "echo ${x:-$(touch /tmp/x)}" })).block, true);
+});
+
 test("sandbox: the bash tool override wraps commands", { skip: process.platform !== "darwin" && "macOS only" }, async () => {
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	writeFileSync(join(agentDir, "permissions.json"), JSON.stringify({ sandbox: true }));

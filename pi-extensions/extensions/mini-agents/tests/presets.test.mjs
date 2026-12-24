@@ -136,4 +136,3 @@ test("limit hits are checked at the cap, cost first, and are unset without limit
   assert.equal(limitHit({ tokens: 1e9, cost: 1e9 }, {}), undefined);
   assert.equal(limitHit({ tokens: 1e9, cost: 1e9 }), undefined);
 });
-

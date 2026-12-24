@@ -313,3 +313,60 @@ test('cancelling or aborting the archive retry dialog preserves the previous log
         assert.deepEqual(f.store.accounts().map(a => a.accountId), ['a']);
     }
 });
+
+test('remove rolls back credential and metadata when the metadata write fails after logout', async t => {
+    const f = await fixture(t, { [CORE]: token('a'), 'codex-b': token('b') });
+    await f.accounts.migrate();
+    const target = f.store.accounts().find(a => a.accountId === 'a');
+    // Inject a metadata write failure on the first update call (the removal), then call through.
+    const originalUpdate = f.store.update.bind(f.store);
+    let failNext = true;
+    f.store.update = (mutate) => {
+        if (failNext) { failNext = false; throw new Error('metadata disk full'); }
+        return originalUpdate(mutate);
+    };
+    await assert.rejects(f.accounts.remove(target), /metadata disk full/);
+    // Rollback restored the credential; metadata was never changed because the update threw.
+    assert.equal(f.store.credential(CORE).accountId, 'a');
+    assert.deepEqual(f.store.accounts().map(a => a.accountId).sort(), ['a', 'b']);
+    assert.ok(f.store.accounts().find(a => a.accountId === 'a'));
+});
+
+test('remove rolls back when the core promotion credential write fails after logout', async t => {
+    const f = await fixture(t, { [CORE]: token('a'), 'codex-b': token('b') });
+    await f.accounts.migrate();
+    const target = f.store.accounts().find(a => a.accountId === 'a');
+    // Inject a credential-write failure on the first login call (the promotion save), then call through.
+    const originalLogin = f.runtime.login.bind(f.runtime);
+    let failNext = true;
+    f.runtime.login = async (...args) => {
+        if (failNext) { failNext = false; throw new Error('credential storage unavailable'); }
+        return originalLogin(...args);
+    };
+    await assert.rejects(f.accounts.remove(target), /credential storage unavailable/);
+    // Rollback restored the removed account's credential and metadata.
+    assert.equal(f.store.credential(CORE).accountId, 'a');
+    assert.deepEqual(f.store.accounts().map(a => a.accountId).sort(), ['a', 'b']);
+    assert.ok(f.store.accounts().find(a => a.accountId === 'a'));
+});
+
+test('remove rolls back everything when sync fails after a successful core promotion', async t => {
+    const f = await fixture(t, { [CORE]: token('a'), 'codex-b': token('b') });
+    await f.accounts.migrate();
+    f.accounts.active = 'codex-a'; f.accounts.next = 'codex-a';
+    const target = f.store.accounts().find(a => a.accountId === 'a');
+    // Let the promotion save succeed, then fail on sync.
+    const originalSync = f.accounts.sync.bind(f.accounts);
+    let failNext = true;
+    f.accounts.sync = async () => {
+        if (failNext) { failNext = false; throw new Error('sync failed after promotion'); }
+        return originalSync();
+    };
+    await assert.rejects(f.accounts.remove(target), /sync failed after promotion/);
+    // Rollback restored the removed account's credential, the promoted credential, and all metadata.
+    assert.equal(f.store.credential(CORE).accountId, 'a');
+    assert.equal(f.store.credential('codex-account-b').accountId, 'b');
+    assert.deepEqual(f.store.accounts().map(a => a.accountId).sort(), ['a', 'b']);
+    assert.equal(f.accounts.active, 'codex-a');
+    assert.equal(f.accounts.next, 'codex-a');
+});

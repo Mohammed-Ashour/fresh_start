@@ -239,6 +239,54 @@ describe("configuration", () => {
 	test("unparseable commands ask", () => assert.equal(level("echo 'unterminated"), "ask"));
 });
 
+describe("nested command substitutions in expansions are analyzed", () => {
+	expectLevels("ask", [
+		"echo $(( $(git push --force) ))",
+		"echo ${x:-$(git push --force)}",
+		"echo $(( `git push --force` ))",
+		"echo ${x:-`git push --force`}",
+	]);
+	expectLevels("block", [
+		"echo $(( $(rm -rf ~) ))",
+		"echo ${x:-$(rm -rf ~)}",
+		"echo $(( `rm -rf ~` ))",
+		"echo ${x:-`rm -rf ~`}",
+	]);
+	test("nested substitutions are not read-only", () => {
+		for (const cmd of [
+			"echo $(( $(touch /tmp/x) ))",
+			"echo ${x:-$(touch /tmp/x)}",
+			"echo $(( `touch /tmp/x` ))",
+			"echo ${x:-`touch /tmp/x`}",
+		]) {
+			const verdict = classifyCommand(policy, cmd, project);
+			assert.equal(verdict.readOnly, false, `${cmd} should not be read-only`);
+		}
+	});
+	test("ordinary arithmetic and parameter expansions stay read-only", () => {
+		for (const cmd of ["echo $(( 1 + 2 ))", "echo ${HOME}", "echo ${x:-default}", "echo $(( ${x:-1} + 2 ))"]) {
+			const verdict = classifyCommand(policy, cmd, project);
+			assert.equal(verdict.level, "allow", `${cmd} should be allowed`);
+			assert.equal(verdict.readOnly, true, `${cmd} should be read-only`);
+		}
+	});
+});
+
+describe("sandbox profile boundary", () => {
+	const profile = buildSandboxProfile({ home, writableRoots: [project], secretPaths: [], writeProtectedPaths: [] });
+	test("allows only specific harmless devices", () => {
+		for (const dev of ["/dev/null", "/dev/zero", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/random", "/dev/urandom"]) {
+			assert.ok(profile.includes(dev), `missing allow for ${dev}`);
+		}
+		assert.ok(profile.includes("/dev/fd"), "missing allow for /dev/fd");
+	});
+	test("does not allow disk or device nodes", () => {
+		assert.ok(!profile.includes("/dev/disk"), "should not allow /dev/disk");
+		assert.ok(!profile.includes("/dev/sd"), "should not allow /dev/sd*");
+		assert.ok(!profile.includes("/dev/nvme"), "should not allow /dev/nvme*");
+	});
+});
+
 describe("sandbox", { skip: !sandboxAvailable() && "needs macOS sandbox-exec" }, () => {
 	const box = join(root, "box");
 	// Temp folders are writable in the sandbox, so probe the real home instead.

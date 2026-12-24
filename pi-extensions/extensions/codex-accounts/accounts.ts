@@ -167,20 +167,70 @@ export class Accounts {
         const current = this.store.accounts().find(a => a.id === account.id);
         if (!current) throw new Error("That account is no longer saved. Choose an account again.");
         account = current; // A native /login may have moved this account out of the core slot since the picker opened.
-        await this.runtime.logout(account.providerId);
-        const remainingAccounts = this.store.accounts();
-        this.store.update(state => {
-            delete state.accounts[account.id];
-            state.addedOrder = state.addedOrder.filter(id => id !== account.id);
-            state.legacyAliases = state.legacyAliases?.filter(id => id !== account.id);
-            if (state.default === account.id) state.default = remainingAccounts[0]?.id;
-        });
-        if (this.active === account.id) this.active = undefined;
-        if (this.next === account.id) this.next = undefined;
-        // Removing the core account explicitly promotes a remaining account, so disabling the extension still works.
-        if (account.providerId === CORE) {
-            const remaining = this.store.accounts()[0];
-            if (remaining) { await this.save(CORE, this.store.credential(remaining.providerId)!); await this.sync(); }
+        // Snapshot every credential slot and selection so a partial promotion can be rolled back.
+        const credential = this.store.credential(account.providerId);
+        const stateBefore = this.store.state();
+        const activeBefore = this.active;
+        const nextBefore = this.next;
+        const remainingCredentials = new Map(
+            this.store.accounts()
+                .filter(a => a.id !== account.id)
+                .map(a => [a.providerId, this.store.credential(a.providerId)] as const),
+        );
+        let logoutSucceeded = false;
+        try {
+            await this.runtime.logout(account.providerId);
+            logoutSucceeded = true;
+            // Re-snapshot remaining credentials after logout completes. A concurrent
+            // quota poll may have refreshed tokens during the logout await; rolling
+            // back to the pre-logout snapshot would restore stale refresh tokens.
+            for (const [providerId] of remainingCredentials) {
+                const fresh = this.store.credential(providerId);
+                if (fresh) remainingCredentials.set(providerId, fresh);
+            }
+            const remainingAccounts = this.store.accounts();
+            this.store.update(state => {
+                delete state.accounts[account.id];
+                state.addedOrder = state.addedOrder.filter(id => id !== account.id);
+                state.legacyAliases = state.legacyAliases?.filter(id => id !== account.id);
+                if (state.default === account.id) state.default = remainingAccounts[0]?.id;
+            });
+            if (this.active === account.id) this.active = undefined;
+            if (this.next === account.id) this.next = undefined;
+            // Removing the core account explicitly promotes a remaining account, so disabling the extension still works.
+            if (account.providerId === CORE) {
+                const remaining = this.store.accounts()[0];
+                if (remaining) { await this.save(CORE, this.store.credential(remaining.providerId)!); await this.sync(); }
+            }
+        } catch (error) {
+            // If logout failed, the credential may still exist with a fresher OAuth token.
+            // Re-read before restoring so we don't roll back to a stale refresh token.
+            // If logout succeeded, use the pre-logout snapshot — any newer value is an
+            // intentional change from the removal itself (e.g. core promotion).
+            const credentialToRestore = logoutSucceeded
+                ? credential
+                : (this.store.credential(account.providerId) ?? credential);
+            if (credentialToRestore) {
+                try { await this.save(account.providerId, credentialToRestore); } catch { /* Keep restoring other slots. */ }
+            }
+            for (const [providerId, saved] of remainingCredentials) {
+                const toRestore = logoutSucceeded
+                    ? saved
+                    : (this.store.credential(providerId) ?? saved);
+                if (!toRestore) continue;
+                try { await this.save(providerId, toRestore); } catch { /* Keep restoring other slots. */ }
+            }
+            try {
+                this.store.update(state => {
+                    state.default = stateBefore.default;
+                    state.addedOrder = [...stateBefore.addedOrder];
+                    state.legacyAliases = stateBefore.legacyAliases ? [...stateBefore.legacyAliases] : undefined;
+                    state.accounts = stateBefore.accounts;
+                });
+            } catch { /* The original removal error remains primary. */ }
+            this.active = activeBefore;
+            this.next = nextBefore;
+            throw error;
         }
     }
 }
