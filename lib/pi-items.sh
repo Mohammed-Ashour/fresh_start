@@ -299,9 +299,17 @@ pi_run() {
     if [[ "$DRY_RUN" != true ]]; then
         mkdir -p "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }
         # Stage temp files in a hidden directory next to the target, outside the discovery root.
-        # Same filesystem as the target (shared parent) so rename stays atomic.
+        # Verify same filesystem so mv stays an atomic rename, not copy+delete.
         local staging_dir="$(dirname "$target_dir")/.staging"
         mkdir -p "$staging_dir" || { RESULT_FAILED+=("$name"); return 1; }
+        local target_dev staging_dev
+        target_dev=$(stat -f %d "$target_dir" 2>/dev/null || stat -c %d "$target_dir" 2>/dev/null)
+        staging_dev=$(stat -f %d "$staging_dir" 2>/dev/null || stat -c %d "$staging_dir" 2>/dev/null)
+        if [[ -n "$target_dev" && -n "$staging_dev" && "$target_dev" != "$staging_dev" ]]; then
+            ui_row "✗" "$UI_RED" "$name" "cross-device staging" "$target_dir is on a different volume"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
         local tmp_path="$staging_dir/.${target_name}.tmp.$$"
         local old_path="$staging_dir/.${target_name}.old.$$"
         rm -rf "$tmp_path" "$old_path"
