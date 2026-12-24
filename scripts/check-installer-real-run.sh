@@ -84,6 +84,16 @@ echo "$name \$*" >> "\$SHIM_LOG"
 exit 97
 SHIM
 done
+# cp shim: fails when CP_MODE=fail, otherwise passes through to the real cp.
+cat > "$SHIMS/cp" <<'SHIM'
+#!/bin/bash
+echo "cp $*" >> "$SHIM_LOG"
+if [[ "${CP_MODE:-ok}" == fail ]]; then
+    echo "cp: simulated copy failure" >&2
+    exit 1
+fi
+exec /bin/cp "$@"
+SHIM
 chmod +x "$SHIMS"/*
 
 export HOME="$HOME_DIR"
@@ -196,8 +206,19 @@ echo "ok: pi-web-access was not reinstalled"
 run_setup "update exits 0" 0 update
 expect_text "Up to date" "update summary uses its own wording"
 
+# 6b. Forced overwrite with a failing copy preserves the old item (atomic update).
+cp -R "$PI_DIR/extensions/latest-model" "$WORK/latest-model-backup"
+export CP_MODE=fail
+run_setup "forced overwrite with failing copy exits 1" 1 install latest-model --force
+expect_text "copy failed" "copy failure is reported"
+[[ -f "$PI_DIR/extensions/latest-model/index.ts" ]] || { echo "FAIL: old latest-model was removed after copy failure" >&2; exit 1; }
+diff -r "$WORK/latest-model-backup" "$PI_DIR/extensions/latest-model" >/dev/null 2>&1 || { echo "FAIL: old latest-model was modified after copy failure" >&2; exit 1; }
+[[ -z "$(ls -A "$PI_DIR/extensions" | grep -E '\.latest-model\.(tmp|old)\.')" ]] || { echo "FAIL: temporary paths were not cleaned up" >&2; exit 1; }
+unset CP_MODE
+echo "ok: failed copy preserved the old item and cleaned up temporary paths"
+
 # 7. Nothing was run that can change the machine outside the temporary folders.
-unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status)' "$LOG" || true)"
+unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp )' "$LOG" || true)"
 [[ -z "$unexpected" ]] || { echo "FAIL: unexpected commands ran:" >&2; echo "$unexpected" >&2; exit 1; }
 echo "ok: only the expected shims were called"
 
