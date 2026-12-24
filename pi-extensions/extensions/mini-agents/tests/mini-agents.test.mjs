@@ -464,6 +464,26 @@ test("model errors and truncated responses preserve failed state and partial out
   }
 });
 
+test("a failed report write omits the stale reportPath", async () => {
+  const service = await modelServer();
+  const h = commandHarness(service);
+  try {
+    await manage(h, { action: "start", name: "storage-fail", purpose: "Inspect" });
+    await waitFor(() => h.reports.length === 1);
+    const initial = await manage(h, { action: "status", id: 1 });
+    const reportPath = initial.reportPath;
+    assert.ok(reportPath);
+    rmSync(dirname(reportPath), { recursive: true, force: true });
+
+    await manage(h, { action: "message", id: 1, message: "Retry with storage unavailable" });
+    await waitFor(() => h.notifications.some((note) => note.message.startsWith("Mini-agent #1:")));
+    const status = await manage(h, { action: "status", id: 1 });
+    assert.equal(status.state, "failed");
+    assert.equal(status.reportPath, undefined);
+    assert.equal(existsSync(reportPath), false);
+  } finally { await h.close(); }
+});
+
 test("run timeout includes time waiting for a user reply", async () => {
   process.env.MINI_AGENTS_RUN_LIMIT_MS = "150";
   const h = commandHarness(await modelServer("question"));

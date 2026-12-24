@@ -56,14 +56,27 @@ export function buildSandboxProfile(paths: SandboxPaths): string {
 	const writable = [
 		...paths.writableRoots,
 		...DEFAULT_WRITABLE_HOME_PATHS.map((p) => join(paths.home, p)),
-		"/dev",
 		"/private/var/folders",
 		"/private/tmp",
+	];
+	// Only harmless devices are writable. Disk and device nodes stay denied by the
+	// blanket (deny file-write*) above, independent of the shell classifier.
+	const harmlessDevices = [
+		"/dev/null",
+		"/dev/zero",
+		"/dev/stdin",
+		"/dev/stdout",
+		"/dev/stderr",
+		"/dev/tty",
+		"/dev/random",
+		"/dev/urandom",
 	];
 	const lines = [
 		"(version 1)",
 		"(allow default)",
 		"(deny file-write*)",
+		`(allow file-write* ${harmlessDevices.map((d) => `(literal ${sbplString(d)})`).join(" ")})`,
+		`(allow file-write* (subpath ${sbplString("/dev/fd")}))`,
 		`(allow file-write* ${subpaths(writable)})`,
 	];
 	if (paths.writeProtectedPaths.length) lines.push(`(deny file-write* ${subpaths(paths.writeProtectedPaths)})`);

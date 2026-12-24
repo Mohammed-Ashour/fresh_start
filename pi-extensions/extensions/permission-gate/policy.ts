@@ -485,13 +485,26 @@ class ShellParser {
 		this.pending = [];
 	}
 
-	/** Find `$(...)` and backticks in heredoc bodies, which run even though the body is data. */
-	private collectSubs(text: string) {
+	/** Find `$(...)` and backticks in text that bash may execute.
+	 *  When quoteAware is true, single-quoted substitutions are treated as literal
+	 *  (correct for parameter expansion bodies). Heredoc bodies and arithmetic
+	 *  expansion ignore quotes, so quoteAware defaults to false there. */
+	private collectSubs(text: string, quoteAware = false) {
 		const inner = new ShellParser(text, this.vars, this.env, this.home);
+		let inSingle = false;
+		let inDouble = false;
 		while (inner.i < text.length) {
 			const c = text[inner.i];
-			if (c === "\\") inner.i += 2;
-			else if (c === "$" || c === "`") inner.readDollar();
+			// Inside single quotes, backslash is literal — check quote state first.
+			if (quoteAware && inSingle) {
+				if (c === "\'") inSingle = false;
+				inner.i++;
+				continue;
+			}
+			if (c === "\\") { inner.i += 2; continue; }
+			if (quoteAware && c === "\'" && !inDouble) { inSingle = true; inner.i++; continue; }
+			if (quoteAware && c === "\"" && !inSingle) { inDouble = !inDouble; inner.i++; continue; }
+			if ((c === "$" || c === "`") && !(quoteAware && inSingle)) inner.readDollar();
 			else inner.i++;
 		}
 		this.subs.push(...inner.subs);
@@ -612,12 +625,16 @@ class ShellParser {
 		const n = s[this.i + 1];
 		if (n === "(" && s[this.i + 2] === "(") {
 			this.i += 3;
+			const start = this.i;
 			let depth = 2;
 			while (this.i < s.length && depth > 0) {
 				if (s[this.i] === "(") depth++;
 				else if (s[this.i] === ")") depth--;
 				this.i++;
 			}
+			// Bash executes command substitutions inside arithmetic expansion.
+			const inner = s.slice(start, depth === 0 ? Math.max(start, this.i - 2) : this.i);
+			this.collectSubs(inner);
 			return { text: "0", dynamic: true };
 		}
 		if (n === "(") {
@@ -639,6 +656,9 @@ class ShellParser {
 				const value = this.lookup(body);
 				if (value !== undefined) return { text: value, dynamic: false };
 			}
+			// Bash executes command substitutions inside parameter expansion.
+			// Single quotes suppress expansion here, so scan with quote awareness.
+			this.collectSubs(body, true);
 			return { text: "${" + body + "}", dynamic: true };
 		}
 		const name = NAME_RE.exec(s.slice(this.i + 1));
