@@ -99,6 +99,8 @@ interface Run {
   resources: ChildResources;
   context: ExtensionContext;
   directory: string;
+  /** Set only after results.md was written successfully; cleared for follow-ups. */
+  reportPath?: string;
   started: number;
   /** Set once the run leaves starting/running; cleared when a follow-up restarts it. */
   ended?: number;
@@ -899,6 +901,19 @@ export default function miniAgents(pi: ExtensionAPI): void {
   const checkWaiters = (): void => { for (const check of [...waiters]) check(); };
   /** Marks a run's final state as recorded and wakes waiters. */
   function markSettled(run: Run): void { run.settled = true; checkWaiters(); }
+  /** Writes a failure report and publishes its path only after both files exist. */
+  function writeFailureReport(run: Run, error: unknown): void {
+    const reportPath = join(run.directory, "results.md");
+    const report = formatReport(`Mini-agent #${run.id} · ${run.job.name} · ${run.modelId}`, run.task, [run.job], [
+      `launch directory \`${run.cwd}\``, `report \`${reportPath}\``, `log \`${join(run.directory, "agent.log")}\``,
+      `failed: ${progressText(String(error))}`,
+    ]);
+    try {
+      writeFileSync(join(run.directory, "agent.log"), `${jobLog(run.job).join("\n")}\n`, { mode: 0o600 });
+      writeFileSync(reportPath, report, { mode: 0o600 });
+      run.reportPath = reportPath;
+    } catch { /* Storage failure leaves reportPath unset rather than pointing at a missing file. */ }
+  }
 
   const active = (run: Run): boolean => isLive(run.job.state);
   const summary = (run: Run) => ({
@@ -906,7 +921,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
     activity: run.job.activity, model: run.modelId, tier: run.tier, thinking: run.thinking, options: run.options, cwd: run.cwd,
     tokens: run.job.tokens, cost: Math.round(run.job.cost * 1e4) / 1e4,
     confidence: run.job.confidence, escalatedFrom: run.escalatedFrom, note: noteOf(run),
-    question: run.job.question?.text, reportPath: join(run.directory, "results.md"),
+    question: run.job.question?.text, reportPath: run.reportPath,
   });
   /** Why a run ended early or kept a first answer: a limit stop, a failed retry, or both. */
   function noteOf(run: Run): string | undefined {
@@ -920,7 +935,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
       id: run.id, name: run.job.name, state: run.job.state, model: run.modelId, tier: run.tier, preset: run.preset,
       escalatedFrom: run.escalatedFrom, tokens: run.job.tokens, cost: Math.round(run.job.cost * 1e4) / 1e4,
       confidence: run.job.confidence, summary: answerOf(run), question: run.job.question?.text,
-      activity: active(run) ? progressText(run.job.activity) : undefined, reportPath: join(run.directory, "results.md"),
+      activity: active(run) ? progressText(run.job.activity) : undefined, reportPath: run.reportPath,
       ...(note ? { note } : {}),
     };
   }
@@ -1068,7 +1083,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
 
   /** The bounded answer for the parent: the trimmed final answer, or the error when there is none. */
   function answerOf(run: Run): string | undefined {
-    if (run.job.output.trim()) return boundedSummary(run.job.output, join(run.directory, "results.md")) || NO_OUTPUT;
+    if (run.job.output.trim()) return boundedSummary(run.job.output, run.reportPath) || NO_OUTPUT;
     return active(run) ? undefined : progressText(run.job.activity);
   }
 
@@ -1112,10 +1127,8 @@ export default function miniAgents(pi: ExtensionAPI): void {
       if (route) await retry(run, route, prompt);
     } finally {
       clearTimeout(timer);
-      // Read before markSettled, which resolves waits and clears their awaiter count.
-      awaited = run.awaiters > 0;
-      markSettled(run);
     }
+    // Write the report before releasing waiters so a storage failure still marks the run failed.
     const reportPath = join(run.directory, "results.md");
     const note = noteOf(run);
     const report = formatReport(`Mini-agent #${run.id} · ${run.job.name} · ${run.modelId}`, run.task, [run.job], [
@@ -1126,6 +1139,10 @@ export default function miniAgents(pi: ExtensionAPI): void {
     ]);
     writeFileSync(join(run.directory, "agent.log"), `${jobLog(run.job).join("\n")}\n`, { mode: 0o600 });
     writeFileSync(reportPath, report, { mode: 0o600 });
+    run.reportPath = reportPath;
+    // Read before markSettled, which resolves waits and clears their awaiter count.
+    awaited = run.awaiters > 0;
+    markSettled(run);
     if (shuttingDown) return;
     run.ended ??= Date.now();
     const header = completionLine(agentView(run, run.ended));
@@ -1149,10 +1166,12 @@ export default function miniAgents(pi: ExtensionAPI): void {
     run.started = Date.now();
     run.ended = undefined;
     run.settled = false;
+    run.reportPath = undefined;
     run.done = execute(run, prompt).catch((error) => {
       run.job.state = "failed";
       run.job.activity = progressText(String(error));
       if (!shuttingDown) uiContext?.ui.notify(`Mini-agent #${run.id}: ${String(error)}`, "error");
+      writeFailureReport(run, error);
       markSettled(run);
     }).finally(refresh);
     refresh();
@@ -1306,6 +1325,7 @@ export default function miniAgents(pi: ExtensionAPI): void {
     })().catch((error) => {
       run.job.state = "failed"; run.job.activity = progressText(String(error));
       if (!shuttingDown) ctx.ui.notify(run.job.activity, "error");
+      writeFailureReport(run, error);
       markSettled(run);
     }).finally(refresh);
     return run;
