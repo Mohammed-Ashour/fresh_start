@@ -305,7 +305,12 @@ pi_run() {
         local target_dev staging_dev
         target_dev=$(stat -f %d "$target_dir" 2>/dev/null || stat -c %d "$target_dir" 2>/dev/null)
         staging_dev=$(stat -f %d "$staging_dir" 2>/dev/null || stat -c %d "$staging_dir" 2>/dev/null)
-        if [[ -n "$target_dev" && -n "$staging_dev" && "$target_dev" != "$staging_dev" ]]; then
+        if [[ -z "$target_dev" || -z "$staging_dev" ]]; then
+            ui_row "✗" "$UI_RED" "$name" "cannot verify filesystem" "stat failed; refusing non-atomic move"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        if [[ "$target_dev" != "$staging_dev" ]]; then
             ui_row "✗" "$UI_RED" "$name" "cross-device staging" "$target_dir is on a different volume"
             RESULT_FAILED+=("$name")
             return 1
