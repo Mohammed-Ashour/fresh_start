@@ -120,7 +120,8 @@ pick_clip_v() {
 # Keys are read one at a time (read -rsn1); arrow keys arrive as escape sequences. Bash 3.2 has no
 # fractional read timeout, so on a terminal the byte after an Esc is read by dd with a 0.1 s terminal
 # timeout: nothing means a lone Esc. The terminal is put back (echo, line mode, cursor, main screen) on
-# return, Ctrl-C, TERM, and exit. Without a terminal (the scripted test) keys come from stdin unchanged.
+# return, Ctrl-C, TERM, and exit, and while Ctrl-Z has the picker stopped; it is set up again and redrawn
+# on resume. Without a terminal (the scripted test) keys come from stdin unchanged.
 #
 # Inputs (set by the caller):
 #   PICK_TITLE                                                     heading text
@@ -338,6 +339,7 @@ pick_draw_filter() {
 }
 
 pick_draw() {
+    PICK_DRAWING=1
     PICK_FRAME=$'\033[H'
     pick_visible
     case "$PICK_VIEW" in
@@ -347,6 +349,7 @@ pick_draw() {
     esac
     pick_footer
     printf '%s\033[J' "$PICK_FRAME"
+    PICK_DRAWING=0
 }
 
 # ── keys ─────────────────────────────────────────────────────────────────────
@@ -604,29 +607,64 @@ pick_fzf() {
 
 # ── terminal ─────────────────────────────────────────────────────────────────
 
-# pick_tty_start: on a terminal, saves its settings and traps, turns off echo and line mode, and switches to
-# the alternate screen with the cursor hidden. Without one (the scripted test) it changes nothing.
+# pick_tty_enter: turns off echo and line mode and switches to a cleared alternate screen, cursor hidden.
+pick_tty_enter() {
+    stty -echo -icanon min 1 time 0 2>/dev/null
+    printf '\033[?1049h\033[?25l\033[2J'
+}
+
+# pick_tty_leave: puts back the terminal settings pick_tty_start saved, the cursor and the main screen.
+pick_tty_leave() {
+    stty "$PICK_STTY" 2>/dev/null || stty sane 2>/dev/null
+    printf '\033[?25h\033[?1049l'
+}
+
+# pick_tty_start: on a terminal, saves its settings and traps, and enters the picker's screen. Without one
+# (the scripted test) it changes nothing.
 pick_tty_start() {
     PICK_TTY=0
     [[ -t 0 && -t 1 ]] || return 0
-    PICK_SAVED_TRAPS="$(trap -p INT TERM EXIT WINCH)"
+    PICK_SAVED_TRAPS="$(trap -p INT TERM EXIT WINCH TSTP CONT)"
     PICK_STTY="$(stty -g 2>/dev/null)"
     PICK_TTY=1
     trap 'pick_tty_end; exit 130' INT
     trap 'pick_tty_end; exit 143' TERM
     trap 'pick_tty_end' EXIT
     trap 'PICK_WINCH=1' WINCH
-    stty -echo -icanon min 1 time 0 2>/dev/null
-    printf '\033[?1049h\033[?25l\033[2J'
+    trap 'pick_tty_suspend' TSTP
+    trap 'pick_tty_continue' CONT
+    pick_tty_enter
+}
+
+# pick_tty_suspend (TSTP, Ctrl-Z): puts the terminal back, then stops. The INT, TERM and EXIT traps stay.
+# Bash 3.2 runs this trap a second time on resume, before the CONT trap, and never returns from the first
+# call's kill: PICK_STOPPING keeps the second call from stopping again, and the CONT trap clears it.
+pick_tty_suspend() {
+    [[ "$PICK_TTY" == 1 && "$PICK_STOPPING" != 1 ]] || return 0
+    PICK_STOPPING=1
+    pick_tty_leave
+    kill -STOP $$
+}
+
+# pick_tty_continue (CONT, after fg): sets the picker's screen up again and redraws it.
+pick_tty_continue() {
+    PICK_STOPPING=0
+    [[ "$PICK_TTY" == 1 ]] || return 0
+    pick_tty_enter
+    if [[ "$PICK_DRAWING" == 1 ]]; then
+        # Stopped in the middle of a frame: that frame is still written in full once the trap returns.
+        return 0
+    fi
+    pick_size
+    pick_draw
 }
 
 # pick_tty_end: puts the terminal back as pick_tty_start found it, and the caller's traps.
 pick_tty_end() {
     [[ "$PICK_TTY" == 1 ]] || return 0
     PICK_TTY=0
-    stty "$PICK_STTY" 2>/dev/null || stty sane 2>/dev/null
-    printf '\033[?25h\033[?1049l'
-    trap - INT TERM EXIT WINCH
+    pick_tty_leave
+    trap - INT TERM EXIT WINCH TSTP CONT
     eval "$PICK_SAVED_TRAPS"
 }
 
@@ -705,6 +743,8 @@ ui_pick() {
     PICK_MATCH=()
     PICK_WINCH=0
     PICK_TTY=0
+    PICK_DRAWING=0
+    PICK_STOPPING=0
     PICK_FZF=""
     if [[ "${FRESH_START_PICKER:-}" != builtin ]] && command -v fzf >/dev/null 2>&1; then PICK_FZF=1; fi
 
