@@ -5,3 +5,4 @@
 fixture-ext	pi-extensions	pi-extension	-	scripts/fixtures/installer/fixture-ext	-	Fixture extension with npm dependencies
 fixture-git-pkg	pi-extensions	pi-package	-	git:github.com/example/pi-fixture@v1.0.0	-	Fixture pi package from a pinned git ref
 roam-fixture	pi-roam-plugins	pi-roam-plugin	-	scripts/fixtures/installer/roam-fixture	-	Fixture Pi Roam plugin
+fixture-skill	pi-skills	pi-skill	-	scripts/fixtures/installer/fixture-skill	-	-

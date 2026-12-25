@@ -395,6 +395,56 @@ echo "ok: no apply while Pi Roam is stopped"
 unset PI_ROAM_BIN
 SETUP="$ROOT/setup"
 
+# 7e. An install made before the junk rule: its state line hashes the checkout's junk too, and the junk
+# was copied. legacy_hash is the hash function of that installer (main before the junk rule), kept here
+# verbatim so the check does not depend on the code under test.
+legacy_hash() {
+    (
+        cd "$1" || exit 1
+        entries="$(find . \( -type f -o -type l \) -print | LC_ALL=C sort)"
+        files=()
+        while IFS= read -r entry; do
+            if [[ -n "$entry" && ! -L "$entry" ]]; then files+=("$entry"); fi
+        done <<< "$entries"
+        digests=()
+        while IFS= read -r digest; do digests+=("$digest"); done < <(shasum -a 256 "${files[@]}" | awk '{print $1}')
+        k=0
+        while IFS= read -r entry; do
+            [[ -n "$entry" ]] || continue
+            if [[ -L "$entry" ]]; then
+                printf '%s\tlink:%s\n' "$entry" "$(readlink "$entry")"
+            else
+                if [[ -x "$entry" ]]; then executable=x; else executable=-; fi
+                printf '%s\t%s\t%s\n' "$entry" "$executable" "${digests[k]}"
+                k=$((k + 1))
+            fi
+        done <<< "$entries"
+    ) | shasum -a 256 | awk '{print $1}'
+}
+SETUP="$REPO/setup"
+printf 'junk\n' > "$FIXTURES/fixture-skill/.DS_Store"
+mkdir -p "$FIXTURES/fixture-skill/__pycache__"
+printf 'bytecode\n' > "$FIXTURES/fixture-skill/__pycache__/m.cpython-312.pyc"
+/bin/cp -R "$FIXTURES/fixture-skill" "$SKILLS_DIR/fixture-skill"
+printf 'fixture-skill\t%s\n' "$(legacy_hash "$FIXTURES/fixture-skill")" >> "$SKILLS_DIR/.fresh-start-state"
+run_setup "old install with junk: list exits 0" 0 list pi-skills
+expect_row fixture-skill "up to date" "an old install with junk is up to date"
+printf '\nMore text.\n' >> "$FIXTURES/fixture-skill/SKILL.md"
+# An edited old install is still a local change.
+cp "$SKILLS_DIR/fixture-skill/SKILL.md" "$WORK/fixture-skill.md"
+printf '\nMy edit.\n' >> "$SKILLS_DIR/fixture-skill/SKILL.md"
+run_setup "edited old install: list exits 0" 0 list pi-skills
+expect_row fixture-skill "local changes" "an edited old install with junk is kept"
+/bin/cp "$WORK/fixture-skill.md" "$SKILLS_DIR/fixture-skill/SKILL.md"
+run_setup "old install with junk: list after a repository change exits 0" 0 list pi-skills
+expect_row fixture-skill "update available" "an unedited old install with junk takes updates"
+run_setup "old install with junk: update exits 0" 0 update
+expect_row fixture-skill "updated" "update replaces the unedited old install"
+expect_file "$SKILLS_DIR/.fresh-start-state" "$(printf 'fixture-skill\t%s' "$(cd "$REPO" && /bin/bash -c 'source lib/pi-items.sh; hash_item scripts/fixtures/installer/fixture-skill')")" "the state line now has the new hash"
+[[ ! -e "$SKILLS_DIR/fixture-skill/.DS_Store" && ! -e "$SKILLS_DIR/fixture-skill/__pycache__" ]] || { echo "FAIL: the old junk is still in the copy" >&2; exit 1; }
+echo "ok: the update left the junk out"
+SETUP="$ROOT/setup"
+
 # 7. Nothing was run that can change the machine outside the temporary folders.
 unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp |npm install -g |npm (ci|install) --omit=dev |pi-roam (status|apply)$)' "$LOG" || true)"
 [[ -z "$unexpected" ]] || { echo "FAIL: unexpected commands ran:" >&2; echo "$unexpected" >&2; exit 1; }

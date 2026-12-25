@@ -119,7 +119,8 @@ hash_files() {
     fi
 }
 
-# Hash file contents, relative paths, symlink targets, and executable bits. A folder's regular files are
+# Hash file contents, relative paths, symlink targets, and executable bits. Junk is left out, unless
+# HASH_WITH_JUNK=true: that is the hash installs made before the junk rule recorded. A folder's regular files are
 # hashed in one hash_files run; the result is the same as hashing each file on its own.
 hash_item() {
     local path="$1"
@@ -132,7 +133,11 @@ hash_item() {
             cd "$path" || exit 1
             local entries entry digest executable k=0
             local -a files=() digests=()
-            entries="$(find . \( "${JUNK_FIND[@]}" \) -prune -o \( -type f -o -type l \) -print | LC_ALL=C sort)"
+            if [[ "${HASH_WITH_JUNK:-false}" == true ]]; then
+                entries="$(find . \( -type f -o -type l \) -print | LC_ALL=C sort)"
+            else
+                entries="$(find . \( "${JUNK_FIND[@]}" \) -prune -o \( -type f -o -type l \) -print | LC_ALL=C sort)"
+            fi
             while IFS= read -r entry; do
                 if [[ -n "$entry" && ! -L "$entry" ]]; then files+=("$entry"); fi
             done <<< "$entries"
@@ -255,6 +260,11 @@ pi_state() {
     fi
     previous="$(state_get "$(pi_state_file "$kind")" "$name")"
     if [[ -n "$previous" && "$target_hash" == "$previous" ]]; then
+        echo update
+    # An install from before the junk rule recorded a hash with the checkout's junk in it (a .DS_Store, a
+    # __pycache__), and copied that junk too. Such a copy is unedited when that older hash still matches.
+    # Installing or updating it records the new hash, so this fallback fades out.
+    elif [[ -n "$previous" && -d "$target" && ! -L "$target" && "$(HASH_WITH_JUNK=true hash_item "$target")" == "$previous" ]]; then
         echo update
     else
         echo changed
