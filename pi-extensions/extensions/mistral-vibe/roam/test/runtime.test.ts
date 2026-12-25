@@ -47,7 +47,7 @@ async function done(stream: AsyncIterable<AssistantMessageEvent>): Promise<Assis
 async function steered(t: { after(fn: () => void): void }, tail: (result: Message) => Message[]) {
   const box = sandbox(t);
   const runtime = createRoamRuntime({ command: process.execPath, args: [agent], env: box.env, spare: false, persistHints: false });
-  t.after(() => void runtime.close());
+  t.after(() => runtime.close());
   const p = runtime.provider;
   const input = user("run USE_TOOL:codemode");
   const ctx = (messages: Message[]) => ({ messages }) as TranscriptContext;
@@ -88,7 +88,7 @@ test("prewarm follows the session settings only for our providers", () => {
 test("follow() prewarms a configured session before the first request", async (t) => {
   const box = sandbox(t);
   const runtime = createRoamRuntime({ command: process.execPath, args: [agent], env: box.env, spare: false, persistHints: false });
-  t.after(() => void runtime.close());
+  t.after(() => runtime.close());
   // Roam stores host levels; the cached catalog maps them to Vibe values.
   writeCache(cacheFile(box.env), { at: Date.now(), source: "test", models: [{ id: "fake-two", name: "Fake Two", levels: ["low", "high", "max"] }] });
   runtime.follow({ known: true, model: { provider: "thing-123", model: "fake-two", thinking: "max" } }, new Set(["thing-123"]));

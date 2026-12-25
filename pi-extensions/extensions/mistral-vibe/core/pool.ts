@@ -166,6 +166,14 @@ export class VibePool {
   private readonly chains = new Map<string, Promise<unknown>>();
   private readonly procs = new Set<Proc>();
   private closed = false;
+  /** Last-resort cleanup when the host exits without closing the pool: kill children, remove temp folders. */
+  private readonly onProcessExit = () => {
+    for (const proc of this.procs) {
+      try { proc.conn.child?.kill("SIGTERM"); } catch { /* gone */ }
+      removeTree(proc.cwd);
+    }
+    this.home?.dispose();
+  };
   /** Counters for tests and diagnostics. */
   readonly stats = { spawned: 0, sessionsNew: 0, sessionsLoaded: 0, sessionsForked: 0, replays: 0, reaped: 0 };
 
@@ -183,7 +191,9 @@ export class VibePool {
   }
 
   private stagedHome(): StagedHome {
+    if (this.closed) throw new Error("The Mistral Vibe pool is closed.");
     if (!this.home) {
+      process.once("exit", this.onProcessExit);
       this.home = stageHome({ sourceHome: this.options.sourceHome ?? resolveVibeHome(this.env), compactThresholds: this.options.compactThresholds?.() });
     }
     return this.home;
@@ -213,6 +223,7 @@ export class VibePool {
     const ready = (async () => {
       const bridge = await bridgePromise;
       proc.bridge = bridge;
+      if (proc.dead) { await bridge.close(); throw new Error("The Mistral Vibe pool is closed."); }
       conn.start();
       await conn.initialize({ name: this.options.clientName ?? "pi", version: this.options.clientVersion ?? "mistral-vibe" });
       this.log("initialize", { ms: Date.now() - started, pid: conn.pid });
@@ -445,6 +456,7 @@ export class VibePool {
     await Promise.allSettled([...this.procs].map((proc) => this.killProc(proc)));
     this.home?.dispose();
     this.home = undefined;
+    process.off("exit", this.onProcessExit);
   }
 
   /** Live process count (tests and status). */
