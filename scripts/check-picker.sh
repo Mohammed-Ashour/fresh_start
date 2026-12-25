@@ -87,6 +87,7 @@ LEFT='\033[D'
 HOME_KEY='\033[H'
 END_KEY='\033[F'
 PGDN='\033[6~'
+TAB='\t'
 ESC='\033'
 BS='\177'
 # The built-in filter only, whatever is on PATH; the fzf test below sets its own.
@@ -227,8 +228,8 @@ expect_result "End, Home, Page Down" "skill-01 skill-18 skill-29"
 
 # ── filter ───────────────────────────────────────────────────────────────────
 
-# 15. / filters every item by name; Down and Space tick a match; Enter leaves; Enter plans.
-keys "/skill-2${DOWN} \n\n"
+# 15. / filters every item by name; Down and Tab tick a match; Enter leaves; Enter plans.
+keys "/skill-2${DOWN}${TAB}\n\n"
 expect_rc "filter by name" 0
 expect_result "filter by name" "skill-21"
 expect_text "filter screen title" "Fresh macOS setup > Filter"
@@ -237,13 +238,20 @@ expect_text "filter lists the match with its category" "▸    [ ]  skill-20"
 expect_fits "filter screen"
 
 # 16. The filter matches category and description, ignoring case; Backspace edits; Esc leaves.
-keys "/EDITORx${BS}${DOWN}${DOWN} ${ESC}\n"
+keys "/EDITORx${BS}${DOWN}${DOWN}${TAB}${ESC}\n"
 expect_result "filter by category, backspace, Esc" "ghostty"
-keys "/terminal \n\n"
+keys "/terminal${TAB}\n\n"
 expect_result "filter by description" "ghostty"
-keys "/nothing-here \n\nq"
+keys "/nothing-here${TAB}\n\nq"
 expect_text "an empty filter says so" "/nothing-here_    no item matches"
-expect_result "Space on no match ticks nothing" ""
+expect_result "Tab on no match ticks nothing" ""
+
+# 16b. Space is filter text: a phrase matches, and typing it ticks nothing until Tab.
+keys "/GPU terminal\n\nq"
+expect_rc "Space in the filter ticks nothing" 1
+expect_text "Space is typed into the filter" "/GPU terminal_    1 of 34 items"
+keys "/GPU terminal${TAB}\n\n"
+expect_result "a phrase with a space matches" "ghostty"
 
 # 17. Letters are filter text, not commands, while filtering; a, n and q work again after Enter.
 keys "/qan\nq"
@@ -251,7 +259,7 @@ expect_rc "q inside the filter is text" 1
 expect_text "q, a, n typed into the filter" "/qan_"
 
 # 18. Leaving the filter returns to the screen it was opened from.
-keys "o2\n/ghost ${ESC}${LEFT}\n"
+keys "o2\n/ghost${TAB}${ESC}${LEFT}\n"
 expect_result "filter from a group screen" "ghostty"
 
 # ── fzf ──────────────────────────────────────────────────────────────────────
