@@ -122,6 +122,24 @@ if grep -q "no pi folder" "$LAST_OUT"; then
 fi
 [[ ! -e "$NO_AGENT" ]] || { echo "FAIL: dry run created the pi agent folder" >&2; exit 1; }
 
+# Fixture items in a sandbox repository (this checkout's setup and lib/ with the fixture catalog): the
+# npm dependency step is announced, not run.
+REPO="$WORK/repo"
+mkdir -p "$REPO/scripts"
+cp -R "$ROOT/setup" "$ROOT/lib" "$REPO/"
+cp -R "$ROOT/scripts/fixtures" "$REPO/scripts/"
+cp "$REPO/scripts/fixtures/installer/catalog.tsv" "$REPO/lib/catalog.tsv"
+repo_before="$(cd "$REPO" && find . | LC_ALL=C sort)"
+ROOT_SAVED="$ROOT"
+ROOT="$REPO"
+expect_ok "fixture list" list
+expect_ok "fixture extension with npm dependencies" install fixture-ext --dry-run
+expect_text "Would run: npm ci --omit=dev --no-audit --no-fund (in the new copy of $PI_DIR/extensions/fixture-ext)"
+expect_ok "every fixture item" install all --dry-run
+ROOT="$ROOT_SAVED"
+[[ "$(cd "$REPO" && find . | LC_ALL=C sort)" == "$repo_before" ]] || { echo "FAIL: a fixture dry run changed the sandbox repository" >&2; exit 1; }
+echo "ok: fixture dry runs left the sandbox repository unchanged"
+
 expect_fail 2 install not-a-real-item --dry-run
 expect_fail 2 --dry-run
 expect_fail 2 list not-a-category

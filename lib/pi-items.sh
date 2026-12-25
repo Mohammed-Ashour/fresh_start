@@ -157,6 +157,39 @@ copy_item() {
     find "$dest" -mindepth 1 \( "${JUNK_FIND[@]}" \) -prune -exec rm -rf {} + || return 1
 }
 
+# npm_dependency_args DIR: sets NPM_ARGS to the npm command that installs the runtime dependencies of
+# DIR/package.json: `ci` when a lockfile ships, otherwise `install` without writing one (a new lockfile
+# would look like a local change). Dev dependencies are left out. Fails when there is nothing to install.
+NPM_ARGS=()
+npm_dependency_args() {
+    local dir="$1" json
+    NPM_ARGS=()
+    [[ -f "$dir/package.json" ]] || return 1
+    json="$(tr -d ' \t\r\n' < "$dir/package.json")"
+    [[ "$json" == *'"dependencies":{"'* ]] || return 1
+    if [[ -f "$dir/package-lock.json" || -f "$dir/npm-shrinkwrap.json" ]]; then
+        NPM_ARGS=(ci --omit=dev --no-audit --no-fund)
+    else
+        NPM_ARGS=(install --omit=dev --no-audit --no-fund --no-package-lock)
+    fi
+}
+
+# pi_install_dependencies INDEX DIR: installs the item's npm dependencies into DIR, the staged copy, so a
+# failure leaves the installed copy untouched. node_modules is junk, so it never counts in the hash.
+pi_install_dependencies() {
+    local i=$1 dir="$2" name="${C_NAME[$1]}" log
+    npm_dependency_args "$dir" || return 0
+    if ! command -v npm >/dev/null 2>&1; then
+        ui_row "✗" "$UI_RED" "$name" "npm is missing" "it has npm dependencies; install node first: ./setup install node"
+        return 1
+    fi
+    if ! log="$(cd "$dir" && npm "${NPM_ARGS[@]}" 2>&1)"; then
+        ui_row "✗" "$UI_RED" "$name" "npm ${NPM_ARGS[0]} failed" "the installed copy is unchanged"
+        printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
+        return 1
+    fi
+}
+
 # state_get FILE NAME and state_remove FILE NAME read and edit the state file.
 state_get() {
     [[ -f "$1" ]] || return 0
@@ -380,8 +413,12 @@ pi_run() {
         overwrite) glyph="↻"; verb=overwritten; dry_verb="would overwrite" ;;
         *) return 1 ;;
     esac
-    [[ "$DRY_RUN" == true ]] && verb="$dry_verb"
-    if [[ "$DRY_RUN" != true ]]; then
+    if [[ "$DRY_RUN" == true ]]; then
+        verb="$dry_verb"
+        if npm_dependency_args "$source_path"; then
+            printf '      Would run: npm %s (in the new copy of %s)\n' "${NPM_ARGS[*]}" "$target_path"
+        fi
+    else
         mkdir -p "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }
         # Stage temp files in a hidden directory next to the target, outside the discovery root.
         # Verify same filesystem so mv stays an atomic rename, not copy+delete.
@@ -406,6 +443,11 @@ pi_run() {
         if ! copy_item "$source_path" "$tmp_path"; then
             rm -rf "$tmp_path"
             ui_row "✗" "$UI_RED" "$name" "copy failed" "$target_path"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        if ! pi_install_dependencies "$i" "$tmp_path"; then
+            rm -rf "$tmp_path"
             RESULT_FAILED+=("$name")
             return 1
         fi

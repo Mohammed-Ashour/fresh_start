@@ -294,15 +294,38 @@ printf 'export const x = 1;\n' > "$FIXTURES/fixture-ext/lib/util.ts"
 touch "$FIXTURES/fixture-ext/lib/__pycache__/b.pyc" "$FIXTURES/fixture-ext/lib/stray.pyc"
 run_setup "fixture extension with junk in the repository installs" 0 install fixture-ext
 [[ -f "$PI_DIR/extensions/fixture-ext/index.ts" && -f "$PI_DIR/extensions/fixture-ext/lib/util.ts" ]] || { echo "FAIL: fixture-ext was not copied" >&2; exit 1; }
-junk="$(cd "$PI_DIR/extensions/fixture-ext" && find . \( -name .DS_Store -o -name __pycache__ -o -name node_modules -o -name '*.pyc' \) -print)"
+junk="$(cd "$PI_DIR/extensions/fixture-ext" && find . \( -name .DS_Store -o -name __pycache__ -o -name left-behind -o -name '*.pyc' \) -print)"
 [[ -z "$junk" ]] || { echo "FAIL: junk was copied into the installed extension:" >&2; echo "$junk" >&2; exit 1; }
 echo "ok: junk in the repository was not copied"
 run_setup "fixture extension re-run exits 0" 0 install fixture-ext
 expect_row fixture-ext "up to date" "junk in the repository does not change the hash"
+
+# 7b. npm dependencies: installed in the staged copy with `npm ci --omit=dev` (a lockfile ships), never in
+# the repository; node_modules does not count in the hash; a failed npm run keeps the installed copy.
+expect_log "npm ci --omit=dev --no-audit --no-fund (in .fixture-ext.tmp." "npm ci ran in the staged copy"
+[[ -f "$PI_DIR/extensions/fixture-ext/node_modules/fixture-dep/index.js" ]] || { echo "FAIL: dependencies were not installed" >&2; exit 1; }
+[[ ! -e "$FIXTURES/fixture-ext/node_modules/fixture-dep" ]] || { echo "FAIL: npm ran in the repository" >&2; exit 1; }
+echo "ok: dependencies installed into the copy, not the repository"
+ci_runs="$(grep -c '^npm ci ' "$LOG" || true)"
+[[ "$ci_runs" == 1 ]] || { echo "FAIL: npm ci ran $ci_runs times, expected once (the re-run was up to date)" >&2; exit 1; }
+echo "ok: an up-to-date copy does not run npm again"
+export NPM_MODE=fail
+run_setup "forced reinstall with a failing npm exits 1" 1 install fixture-ext --force
+expect_text "npm ci failed" "the npm failure is reported"
+[[ -f "$PI_DIR/extensions/fixture-ext/node_modules/fixture-dep/index.js" ]] || { echo "FAIL: the installed copy changed after npm failed" >&2; exit 1; }
+[[ -z "$(ls -A "$PI_DIR/.staging" 2>/dev/null)" ]] || { echo "FAIL: staged copies were left behind" >&2; ls -A "$PI_DIR/.staging" >&2; exit 1; }
+echo "ok: a failed npm run kept the installed copy and cleaned up"
+unset NPM_MODE
+rm "$FIXTURES/fixture-ext/package-lock.json"
+run_setup "without a lockfile the update runs npm install" 0 install fixture-ext
+expect_row fixture-ext "updated" "the repository change is an update"
+expect_log "npm install --omit=dev --no-audit --no-fund --no-package-lock (in .fixture-ext.tmp." "npm install runs without writing a lockfile"
+run_setup "re-run after npm install exits 0" 0 list pi-extensions
+expect_row fixture-ext "up to date" "installed dependencies do not look like local changes"
 SETUP="$ROOT/setup"
 
 # 7. Nothing was run that can change the machine outside the temporary folders.
-unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp |npm install -g )' "$LOG" || true)"
+unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp |npm install -g |npm (ci|install) --omit=dev )' "$LOG" || true)"
 [[ -z "$unexpected" ]] || { echo "FAIL: unexpected commands ran:" >&2; echo "$unexpected" >&2; exit 1; }
 echo "ok: only the expected shims were called"
 
