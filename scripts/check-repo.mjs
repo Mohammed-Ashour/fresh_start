@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Repository consistency checks. Run with: node scripts/check-repo.mjs (from any directory).
 //
+// - lib/kinds.tsv: every kind has a known family and the functions its family needs
 // - lib/catalog.tsv: 7 tab-separated columns, unique names, known kinds, and every referenced path or
 //   requirement exists; descriptions are present except for pi-skill rows (read from SKILL.md)
 // - every pi-extensions/extensions entry, pi-skills/skills folder, and pi-extensions/prompts file is in the
@@ -22,12 +23,39 @@ const isDirectory = (path) => statSync(path).isDirectory();
 const failures = [];
 const fail = (message) => failures.push(message);
 
-const KINDS = new Set(["formula", "cask", "config", "special-function", "pi-extension", "pi-skill", "pi-prompt", "pi-package"]);
-
-// ── catalog ──────────────────────────────────────────────────────────────────
-const rows = read("lib/catalog.tsv").split("\n")
+// ── kinds ────────────────────────────────────────────────────────────────────
+const tsvRows = (path) => read(path).split("\n")
   .filter((line) => line.length > 0 && !line.startsWith("#"))
   .map((line) => line.split("\t").map((field) => (field === "-" ? "" : field)));
+const systemItems = read("lib/system-items.sh");
+const piItems = read("lib/pi-items.sh");
+const defines = (text, fn) => new RegExp(`^${fn}\\(\\)`, "m").test(text);
+const KINDS = new Map();
+for (const [index, row] of tsvRows("lib/kinds.tsv").entries()) {
+  if (row.length !== 6) {
+    fail(`lib/kinds.tsv row ${index + 1} has ${row.length} columns, expected 6`);
+    continue;
+  }
+  const [kind, family, target, name, needs, notify] = row;
+  KINDS.set(kind, { family, target, name, needs, notify });
+  if (!["machine", "copy", "package"].includes(family)) fail(`kind ${kind} has unknown family "${family}"`);
+  if (family === "machine") {
+    for (const suffix of ["installed", "install"]) {
+      const fn = `kind_${kind.replace(/-/g, "_")}_${suffix}`;
+      if (!defines(systemItems, fn)) fail(`machine kind ${kind} has no ${fn} in lib/system-items.sh`);
+    }
+  }
+  if (family === "copy") {
+    if (!target || !defines(piItems, target)) fail(`copy kind ${kind} has no target function "${target}" in lib/pi-items.sh`);
+    if (!["source", "name"].includes(name)) fail(`copy kind ${kind} name must be "source" or "name", not "${name}"`);
+  }
+  if (needs && needs !== "pi-dir") fail(`kind ${kind} has unknown needs "${needs}"`);
+  if (notify && !["pi", "roam"].includes(notify)) fail(`kind ${kind} has unknown notify "${notify}"`);
+}
+const familyOf = (kind) => KINDS.get(kind)?.family;
+
+// ── catalog ──────────────────────────────────────────────────────────────────
+const rows = tsvRows("lib/catalog.tsv");
 const items = [];
 const names = new Set();
 for (const [index, row] of rows.entries()) {
@@ -39,7 +67,6 @@ for (const [index, row] of rows.entries()) {
   items.push({ name, category, kind, probe, source, requires: requires.split(" ").filter(Boolean), description });
 }
 
-const systemItems = read("lib/system-items.sh");
 const readmeCategories = read("README.md");
 const catalogCategories = [...new Set(items.map((item) => item.category))];
 for (const item of items) {
@@ -63,10 +90,10 @@ for (const item of items) {
     // The source is a repository file, or an npm spec for an npm global (the pi item).
     if (item.source && !item.source.startsWith("npm:") && !exists(item.source)) fail(`special-function ${item.name} points at missing ${item.source}`);
   }
-  if (["pi-extension", "pi-skill", "pi-prompt"].includes(item.kind) && !exists(item.source)) {
+  if (familyOf(item.kind) === "copy" && !exists(item.source)) {
     fail(`${item.kind} ${item.name} points at missing ${item.source}`);
   }
-  if (item.kind === "pi-package" && !item.source.startsWith("npm:")) fail(`pi-package ${item.name} must be an npm: spec`);
+  if (familyOf(item.kind) === "package" && !item.source.startsWith("npm:")) fail(`${item.kind} ${item.name} must be an npm: spec`);
   for (const required of item.requires) {
     if (!rows.some((row) => row[0] === required)) fail(`${item.name} requires ${required}, which is not in the catalog`);
   }

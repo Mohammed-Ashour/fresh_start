@@ -15,6 +15,7 @@ set -o pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 CATALOG_FILE="$ROOT/lib/catalog.tsv"
+KINDS_FILE="$ROOT/lib/kinds.tsv"
 DRY_RUN=false
 FORCE=false
 ASSUME_YES=false
@@ -99,16 +100,21 @@ is_command_word() {
 
 # ── planning ─────────────────────────────────────────────────────────────────
 
-# item_state INDEX: installed | missing for machine items; new | current | update | changed for pi items.
+# Each kind belongs to a family (lib/kinds.tsv); these functions dispatch on it. The family functions are
+# <family>_state INDEX and <family>_run INDEX ACTION.
+machine_state() {
+    if system_installed "$1"; then echo installed; else echo missing; fi
+}
+machine_run() { system_run "$1"; }
+copy_state() { pi_state "$1"; }
+copy_run() { pi_run "$1" "$2"; }
+package_state() { pi_package_state "$1"; }
+package_run() { pi_package_run "$1"; }
+
+# item_state INDEX: installed | missing (machine), new | current | update | changed (copy),
+# installed | missing | unknown (package).
 item_state() {
-    local i=$1
-    case "${C_KIND[i]}" in
-        pi-package) pi_package_state "$i" ;;
-        pi-*) pi_state "$i" ;;
-        *)
-            if system_installed "$i"; then echo installed; else echo missing; fi
-            ;;
-    esac
+    "${C_FAMILY[$1]}_state" "$1"
 }
 
 item_label() {
@@ -123,27 +129,25 @@ item_label() {
 }
 
 # item_plan INDEX: prints already | install | update | overwrite | current | keep | skip | absent | ignore.
-# absent: an update skips items that are not installed. ignore: update skips non-pi items.
+# absent: an update skips items that are not installed. ignore: update covers copied items only.
+# Machine and package items are installed or not; copied items follow their hash state.
 item_plan() {
-    local i=$1 kind state
-    kind="${C_KIND[i]}"
+    local i=$1 family state
+    family="${C_FAMILY[i]}"
     state="$(item_state "$i")"
     if [[ "$MODE" == update ]]; then
-        catalog_is_pi "$kind" || { echo ignore; return 0; }
-        [[ "$kind" == pi-package ]] && { echo ignore; return 0; }
+        [[ "$family" == copy ]] || { echo ignore; return 0; }
         [[ "$state" == new ]] && { echo absent; return 0; }
     fi
-    if ! catalog_is_pi "$kind"; then
+    if [[ "$family" != copy ]]; then
         if [[ "$state" == installed ]]; then echo already; else echo install; fi
         return 0
     fi
-    case "$kind:$state" in
-        pi-package:installed) echo already ;;
-        pi-package:*) echo install ;;
-        *:new) echo install ;;
-        *:update) echo update ;;
-        *:current) if [[ "$FORCE" == true ]]; then echo overwrite; else echo current; fi ;;
-        *:changed) if [[ "$FORCE" == true ]]; then echo overwrite; else echo keep; fi ;;
+    case "$state" in
+        new) echo install ;;
+        update) echo update ;;
+        current) if [[ "$FORCE" == true ]]; then echo overwrite; else echo current; fi ;;
+        changed) if [[ "$FORCE" == true ]]; then echo overwrite; else echo keep; fi ;;
     esac
 }
 
@@ -179,7 +183,7 @@ plan_has_pi_work() {
     local k
     for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
         case "${PLAN_ACTION[k]}" in absent|ignore) continue ;; esac
-        catalog_is_pi "${C_KIND[PLAN_IDX[k]]}" && return 0
+        catalog_is_pi "${PLAN_IDX[k]}" && return 0
     done
     return 1
 }
@@ -274,13 +278,12 @@ system_run() {
 }
 
 execute_plan() {
-    local k i action kind blocker
+    local k i action blocker
     # The retired-extension and legacy-file migrations run once, whatever each pi item's action is.
     if plan_has_pi_work; then pi_migrations; fi
     for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
         i=${PLAN_IDX[k]}
         action=${PLAN_ACTION[k]}
-        kind=${C_KIND[i]}
         case "$action" in
             absent|ignore) ;;
             skip) RESULT_SKIPPED+=("${C_NAME[i]}") ;;
@@ -299,11 +302,7 @@ execute_plan() {
                     RESULT_BLOCKED+=("${C_NAME[i]}")
                     continue
                 fi
-                case "$kind" in
-                    pi-package) pi_package_run "$i" ;;
-                    pi-*) pi_run "$i" "$action" ;;
-                    *) system_run "$i" ;;
-                esac
+                "${C_FAMILY[i]}_run" "$i" "$action"
                 ;;
         esac
     done
@@ -504,7 +503,7 @@ catalog_select_pi() {
     local i
     SEL=()
     for ((i = 0; i < ${#C_NAME[@]}; i++)); do
-        catalog_is_pi "${C_KIND[i]}" && SEL[i]=1
+        catalog_is_pi "$i" && SEL[i]=1
     done
 }
 

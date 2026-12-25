@@ -3,9 +3,9 @@
 # lib/catalog.sh - load lib/catalog.tsv and resolve item and category names for ./setup.
 #
 # Columns (tab-separated, "-" means empty): name, category, kind, probe, source, requires, description.
-#   kind   formula | cask | config | special-function | pi-extension | pi-skill | pi-prompt | pi-package
+#   kind   a row of lib/kinds.tsv, which says how the kind is checked and installed
 #   probe  command (formula), app bundle or file (cask, config); special kinds use their own checks
-#   source brew formula or cask token, repo path, or npm spec
+#   source brew formula or cask token, repo path, or npm: / git: spec
 #   requires  space-separated item names installed with this one
 
 # shellcheck disable=SC2034  # the C_* arrays are read by the other lib/ modules
@@ -16,14 +16,49 @@ C_PROBE=()
 C_SOURCE=()
 C_REQUIRES=()
 C_DESC=()
+# C_FAMILY[i] is the family of item i's kind: machine | copy | package.
+C_FAMILY=()
 SEL=()
+# lib/kinds.tsv, one entry per kind.
+K_KIND=()
+K_FAMILY=()
+K_TARGET=()
+K_NAME=()
+K_NEEDS=()
+K_NOTIFY=()
 
 catalog_field() {
     if [[ "$1" == - ]]; then printf ''; else printf '%s' "$1"; fi
 }
 
+kinds_load() {
+    local kind family target name needs notify
+    while IFS=$'\t' read -r kind family target name needs notify; do
+        [[ -z "$kind" || "$kind" == \#* ]] && continue
+        K_KIND+=("$kind")
+        K_FAMILY+=("$family")
+        K_TARGET+=("$target")
+        K_NAME+=("$name")
+        K_NEEDS+=("$needs")
+        K_NOTIFY+=("$notify")
+    done < "$KINDS_FILE"
+}
+
+# kind_index KIND: prints the kind's index in the K_* arrays, or fails for an unknown kind.
+kind_index() {
+    local k
+    for ((k = 0; k < ${#K_KIND[@]}; k++)); do
+        if [[ "${K_KIND[k]}" == "$1" ]]; then
+            printf '%s' "$k"
+            return 0
+        fi
+    done
+    return 1
+}
+
 catalog_load() {
-    local name category kind probe source requires description
+    local name category kind probe source requires description k
+    kinds_load
     while IFS=$'\t' read -r name category kind probe source requires description; do
         [[ -z "$name" || "$name" == \#* ]] && continue
         # "-" marks an empty field. Plain assignments avoid a subshell per field.
@@ -38,6 +73,11 @@ catalog_load() {
         C_SOURCE+=("$source")
         C_REQUIRES+=("$requires")
         C_DESC+=("$description")
+        if ! k="$(kind_index "$kind")"; then
+            ui_error "lib/catalog.tsv: $name has unknown kind \"$kind\" (see lib/kinds.tsv)"
+            exit 2
+        fi
+        C_FAMILY+=("${K_FAMILY[k]}")
     done < "$CATALOG_FILE"
 }
 
@@ -86,11 +126,9 @@ catalog_members() {
     done
 }
 
+# catalog_is_pi INDEX: 0 for a pi item (copy and package families), which update and the pi migrations cover.
 catalog_is_pi() {
-    case "$1" in
-        pi-*) return 0 ;;
-        *) return 1 ;;
-    esac
+    [[ "${C_FAMILY[$1]}" != machine ]]
 }
 
 category_label() {
@@ -196,7 +234,7 @@ catalog_mark() {
         # not selected yet. Pi items always bring theirs.
         if [[ -z "$satisfied" ]]; then
             satisfied=no
-            if ! catalog_is_pi "${C_KIND[i]}" && system_installed "$i"; then satisfied=yes; fi
+            if ! catalog_is_pi "$i" && system_installed "$i"; then satisfied=yes; fi
         fi
         [[ "$satisfied" == yes ]] && return 0
         catalog_mark "$r"
