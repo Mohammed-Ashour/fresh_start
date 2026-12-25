@@ -64,7 +64,8 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 | `productivity` | Ghostty, Ghostty keybindings, Rectangle, Obsidian, Zen Browser, Bitwarden |
 | `kubernetes` | Docker Desktop, lazydocker, kubectl, Helm, Minikube, K9s |
 | `cli-tools` | bat, eza, ripgrep, zellij |
-| `pi-extensions` | ask-questions, latest-model, context-usage, exit-command, permission-gate, share-local, codex-accounts, diff-review, diff-review-web, mini-agents, pi-web-access |
+| `pi-extensions` | ask-questions, latest-model, context-usage, exit-command, permission-gate, share-local, codex-accounts, diff-review, diff-review-web, mini-agents, pi-web-access, mistral-vibe |
+| `pi-roam-plugins` | mistral-vibe-roam |
 | `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-description, pr-review-guide, pr-splitter, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-core, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
 
 ## Pi Roam plugins
@@ -73,7 +74,11 @@ A `pi-roam-plugin` row copies a repository folder to `~/.config/pi/plugins/<name
 
 After a run that changed a plugin, `./setup` asks `pi-roam list` which Pis are running and runs `pi-roam apply --pi <name>` once for each of them. A stopped Pi loads the plugin when it starts. A Pi that is starting or not answering gets a warning that names it. When Pi Roam is not installed or no Pi is running, `./setup` prints a hint instead, and the run does not fail. A dry run asks `pi-roam list` only. A `pi-roam` without `list` falls back to the default Pi's `pi-roam status`. The app does not put `pi-roam` on `PATH`, so `./setup` uses the CLI inside the app at `PI_ROAM_APP` (default `/Applications/Pi Roam.app`); `PI_ROAM_BIN` points it at another CLI, and a `PI_ROAM_BIN` that is not an executable file gets a warning saying so.
 
-Rows go in the `pi-roam-plugins` category, and the README needs a `pi-roam-plugins` category row that lists them (`scripts/check-repo.sh` enforces both once the first row exists).
+Rows go in the `pi-roam-plugins` category, and the README `pi-roam-plugins` category row lists them (`scripts/check-repo.sh` enforces both). `mistral-vibe-roam` installs the whole `pi-extensions/extensions/mistral-vibe` folder as a repository: its `package.json` lists `roam` in `chord.plugins`, so Pi Roam builds only `roam/` (which imports `../core`) and ignores the Pi files, tests, and docs beside it. The installed folder is `~/.config/pi/plugins/mistral-vibe-roam`.
+
+```bash
+./setup install mistral-vibe mistral-vibe-roam   # the Pi extension and the Pi Roam plugin
+```
 
 ## Pi Skills
 
@@ -213,7 +218,7 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 - `/diff-review-web main...HEAD` reviews a custom diff range
 - `/diff-review-web-stop` stops the localhost review server
 
-**Mistral Vibe** (not in the installer yet; see its README to install by hand)
+**Mistral Vibe** (`mistral-vibe` for Pi, `mistral-vibe-roam` for Pi Roam; needs a signed-in Mistral Vibe with `vibe-acp`, which the installer does not set up)
 - Mistral Vibe models in Pi (`mistral-vibe` provider) and in Pi Roam (`local.mistral-vibe` plugin) through the local `vibe-acp`
 - a warm, configured Vibe session is ready before the first message, so the first turn takes about 0.5 s instead of 4 to 12 s
 - messages you send while Vibe works reach it at its next step instead of being lost
