@@ -6,9 +6,10 @@
 #           package: a pi package installed with `pi install <source>` (lib/pi-items.sh)
 #   target  copy: the function that prints the folder the item is copied into
 #   name    copy: the installed name, "source" (the source path's last part) or "name" (the catalog name)
-#   needs   copy: "pi-dir" when the copy needs the pi agent folder, or pi to create it
-#   notify  what a change asks for afterwards: "pi" (run /reload in pi)
-# kind	family	target	name	needs	notify
+#   flags   copy, space-separated: "pi-dir" when the copy needs the pi agent folder (or pi to create it);
+#           "private" to create a missing target folder with mode 0700
+#   notify  what a change asks for after the run: "pi" (run /reload in pi) or "roam" (pi-roam apply)
+# kind	family	target	name	flags	notify
 formula	machine	-	-	-	-
 cask	machine	-	-	-	-
 config	machine	-	-	-	-
@@ -17,3 +18,4 @@ pi-extension	copy	pi_extensions_dir	source	pi-dir	pi
 pi-prompt	copy	pi_prompts_dir	source	pi-dir	pi
 pi-skill	copy	skills_dir	source	-	pi
 pi-package	package	-	-	-	pi
+pi-roam-plugin	copy	roam_plugins_dir	name	private	roam

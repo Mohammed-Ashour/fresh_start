@@ -24,7 +24,7 @@ K_KIND=()
 K_FAMILY=()
 K_TARGET=()
 K_NAME=()
-K_NEEDS=()
+K_FLAGS=()
 K_NOTIFY=()
 
 catalog_field() {
@@ -32,14 +32,16 @@ catalog_field() {
 }
 
 kinds_load() {
-    local kind family target name needs notify
-    while IFS=$'\t' read -r kind family target name needs notify; do
+    local kind family target name flags notify
+    while IFS=$'\t' read -r kind family target name flags notify; do
         [[ -z "$kind" || "$kind" == \#* ]] && continue
+        [[ "$flags" == - ]] && flags=""
+        [[ "$notify" == - ]] && notify=""
         K_KIND+=("$kind")
         K_FAMILY+=("$family")
         K_TARGET+=("$target")
         K_NAME+=("$name")
-        K_NEEDS+=("$needs")
+        K_FLAGS+=("$flags")
         K_NOTIFY+=("$notify")
     done < "$KINDS_FILE"
 }
@@ -141,6 +143,7 @@ category_label() {
         cli-tools) printf 'CLI tools' ;;
         pi-extensions) printf 'Pi extensions' ;;
         pi-skills) printf 'Pi skills' ;;
+        pi-roam-plugins) printf 'Pi Roam plugins' ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -156,6 +159,7 @@ category_summary() {
         cli-tools) printf 'Everyday terminal tools' ;;
         pi-extensions) printf 'Commands, guards, prompts' ;;
         pi-skills) printf 'Reusable skills for pi' ;;
+        pi-roam-plugins) printf 'Plugins for the Pi Roam app' ;;
         *) printf '' ;;
     esac
 }

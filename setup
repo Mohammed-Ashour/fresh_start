@@ -81,7 +81,8 @@ Examples:
   ./setup update
 
 Exit status: 0 success, 1 an item failed, 2 usage error.
-Environment: PI_CODING_AGENT_DIR (default ~/.pi/agent), PI_SKILLS_DIR (default ~/.agents/skills).
+Environment: PI_CODING_AGENT_DIR (default ~/.pi/agent), PI_SKILLS_DIR (default ~/.agents/skills),
+  PI_ROAM_PLUGINS_DIR (default ~/.config/pi/plugins), PI_ROAM_BIN (the pi-roam CLI; default: PATH, then the app).
 USAGE
 }
 
@@ -373,6 +374,7 @@ run_selection() {
 
     execute_plan
     report_blocked
+    roam_apply
     if mini="$(catalog_index mini-agents)" && [[ "${SEL[mini]:-0}" == 1 ]]; then
         mini_agents_notes
     fi
