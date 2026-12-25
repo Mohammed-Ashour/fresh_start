@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# lib/installer-ui.sh - terminal output, confirmation, and the zero-dependency picker used by ./setup.
+# lib/installer-ui.sh - terminal output, confirmation, and the zero-dependency arrow-key picker used by ./setup.
 # Sourced by ./setup. Defines functions and colors only; nothing runs on load except color setup.
 
 if [[ -t 1 ]]; then
@@ -9,6 +9,7 @@ if [[ -t 1 ]]; then
     UI_GREEN=$'\033[0;32m'
     UI_YELLOW=$'\033[1;33m'
     UI_RED=$'\033[0;31m'
+    UI_REV=$'\033[7m'
     UI_RESET=$'\033[0m'
 else
     UI_BOLD=""
@@ -16,6 +17,7 @@ else
     UI_GREEN=""
     UI_YELLOW=""
     UI_RED=""
+    UI_REV=""
     UI_RESET=""
 fi
 
@@ -87,13 +89,37 @@ pick_clip() {
     fi
 }
 
-# Picker: two screens, one line per row, never wrapped.
-#   groups  one line per category: number, [x] [~] [ ], name, description, item count, status.
-#           A number toggles the whole group; o<n> opens group n; a and n select all or none; Enter shows
-#           the plan; q quits.
-#   group   one line per item of the open group: number, [x] [ ], name, description, status. A number
-#           toggles that item; a and n select all or none of the group; b or Enter goes back; q quits.
-#           The group pages (< >) only when it does not fit the terminal.
+# pick_clip_v TEXT WIDTH: sets PICK_CLIP to what pick_clip prints, without a subshell (the picker redraws on
+# every key, so it avoids forks).
+pick_clip_v() {
+    local text="$1" width="$2"
+    [[ $width -lt 0 ]] && width=0
+    if [[ ${#text} -le $width ]]; then
+        PICK_CLIP=$text
+    elif [[ $width -le 3 ]]; then
+        PICK_CLIP=${text:0:width}
+    else
+        PICK_CLIP="${text:0:width - 3}..."
+    fi
+}
+
+# Picker: an arrow-key checklist with two screens and a filter. One line per row, never wrapped; a list
+# longer than the terminal scrolls to keep the cursor in view.
+#   groups  one line per category: cursor, number, [x] [~] [ ], name, description, item count, status.
+#           Up/Down (k/j) move; Space ticks the whole group; Right (l) opens it; Enter shows the plan when
+#           something is ticked and opens the group when nothing is; a and n tick all or none; q quits.
+#   group   one line per item of the open group: cursor, number, [x] [ ], name, description, status.
+#           Up/Down move; Space ticks the item; Left (h), Esc, b or Enter go back; a and n tick all or none
+#           of the group; q quits.
+#   filter  / on either screen: typing narrows a flat list of every item whose name, category or
+#           description contains the text. Up/Down move, Space ticks, Backspace edits, Enter or Esc leave.
+# A number then Enter (or Space) toggles that group or item; o<n> then Enter opens group n. With fzf on
+# PATH, f opens fzf --multi over every item, unless FRESH_START_PICKER=builtin.
+#
+# Keys are read one at a time (read -rsn1); arrow keys arrive as escape sequences. Bash 3.2 has no
+# fractional read timeout, so on a terminal the byte after an Esc is read by dd with a 0.1 s terminal
+# timeout: nothing means a lone Esc. The terminal is put back (echo, line mode, cursor, main screen) on
+# return, Ctrl-C, TERM, and exit. Without a terminal (the scripted test) keys come from stdin unchanged.
 #
 # Inputs (set by the caller):
 #   PICK_TITLE                                                     heading text
@@ -101,12 +127,6 @@ pick_clip() {
 #   PICK_ITEM_GROUP                                                category index of each item; items of a category are adjacent
 #   PICK_ITEM_VALUE, PICK_ITEM_LABEL, PICK_ITEM_DETAIL, PICK_ITEM_STATE         one entry per item
 # Output: PICK_RESULT holds the PICK_ITEM_VALUE of every marked item. Returns 1 when the user quits.
-
-# pick_page_size: sets PICK_PAGE_SIZE, the item rows that fit under the group heading (7 fixed lines and a spare).
-pick_page_size() {
-    PICK_PAGE_SIZE=$((PICK_ROWS - 8))
-    [[ $PICK_PAGE_SIZE -lt 5 ]] && PICK_PAGE_SIZE=5
-}
 
 # pick_box FIRST COUNT: sets PICK_BOX to [x] when all COUNT items from FIRST are marked, [~] when some are, else [ ].
 pick_box() {
@@ -136,152 +156,475 @@ pick_toggle_range() {
     if [[ "$PICK_BOX" == "[x]" ]]; then pick_set_range "$1" "$2" 0; else pick_set_range "$1" "$2" 1; fi
 }
 
-# pick_line NUMBER COLOR BOX NAME_WIDTH NAME DETAIL COUNT STATUS: one row that fits the terminal. COUNT
-# gets its own column when not empty. DETAIL takes the room left over; STATUS is cut only when the
-# terminal is too narrow for both.
-pick_line() {
-    local number=$1 color=$2 box=$3 name_w=$4 name=$5 detail=$6 count=$7 status=$8
-    local rest avail desc_w
-    # Columns: number (3), gap, box (3), gap, name, gap, detail, gap, [count (8), gap,] status.
-    rest=$((PICK_COLS - 1 - 12 - name_w))
-    [[ -n "$count" ]] && rest=$((rest - 10))
-    avail=$((rest - 2))
-    [[ ${#status} -gt $avail ]] && status="$(pick_clip "$status" "$avail")"
+# ── drawing ──────────────────────────────────────────────────────────────────
+# A frame is built in PICK_FRAME and written at once: cursor home, each line cleared to its end, and the
+# rest of the screen cleared, so a redraw does not flicker.
+
+pick_add() {
+    PICK_FRAME="$PICK_FRAME$1"$'\033[K\n'
+}
+
+# pick_visible: sets PICK_VIS, the list rows that fit. Six fixed lines (title, keys, blank or filter, blank,
+# selected count, message) and a spare.
+pick_visible() {
+    PICK_VIS=$((PICK_ROWS - 7))
+    [[ $PICK_VIS -lt 3 ]] && PICK_VIS=3
+    return 0
+}
+
+# pick_fit_top TOP CURSOR COUNT: sets PICK_FIT, the first visible row that keeps CURSOR in view.
+pick_fit_top() {
+    local top=$1 cur=$2 count=$3
+    [[ $cur -lt $top ]] && top=$cur
+    [[ $cur -ge $((top + PICK_VIS)) ]] && top=$((cur - PICK_VIS + 1))
+    [[ $top -gt $((count - PICK_VIS)) ]] && top=$((count - PICK_VIS))
+    [[ $top -lt 0 ]] && top=0
+    PICK_FIT=$top
+}
+
+# pick_title TEXT TOP COUNT: the bold heading, with the visible range when the list scrolls.
+pick_title() {
+    local text=$1 end
+    if [[ $3 -gt $PICK_VIS ]]; then
+        end=$(($2 + PICK_VIS))
+        [[ $end -gt $3 ]] && end=$3
+        text="$text ($(($2 + 1))-$end of $3)"
+    fi
+    pick_clip_v "$text" $((PICK_COLS - 1))
+    pick_add "$UI_BOLD$PICK_CLIP$UI_RESET"
+}
+
+# pick_keyline HINT...: the key line. Hints are in priority order; the ones that do not fit are left off.
+pick_keyline() {
+    local line="" hint max=$((PICK_COLS - 1))
+    for hint in "$@"; do
+        if [[ -z "$line" ]]; then
+            pick_clip_v "$hint" "$max"
+            line=$PICK_CLIP
+        elif [[ $((${#line} + 2 + ${#hint})) -le $max ]]; then
+            line="$line  $hint"
+        else
+            break
+        fi
+    done
+    pick_add "$UI_DIM$line$UI_RESET"
+}
+
+# pick_row CURSOR NUMBER COLOR BOX NAME_WIDTH NAME DETAIL EXTRA EXTRA_WIDTH STATUS: one row that fits the
+# terminal. CURSOR 1 draws the ▸ and reverse video. EXTRA (item count, or category in the filter) gets its
+# own column when EXTRA_WIDTH is above 0 and the terminal has room. DETAIL takes the room left over; STATUS
+# is cut only when the terminal is too narrow for both.
+pick_row() {
+    local cursor=$1 number=$2 color=$3 box=$4 name_w=$5 name=$6 detail=$7 extra=$8 extra_w=$9 status=${10}
+    local avail desc_w mark=" " on="" off="$UI_RESET" num line
+    [[ $PICK_COLS -lt 60 ]] && extra_w=0
+    # Columns: cursor and number (3), gap, box (3), gap, name, gap, detail, gap, [extra, gap,] status.
+    avail=$((PICK_COLS - 1 - 12 - name_w - 2))
+    [[ $extra_w -gt 0 ]] && avail=$((avail - extra_w - 2))
+    if [[ $avail -lt 0 ]]; then
+        name_w=$((name_w + avail))
+        avail=0
+        [[ $name_w -lt 1 ]] && name_w=1
+    fi
+    if [[ ${#status} -gt $avail ]]; then
+        pick_clip_v "$status" "$avail"
+        status=$PICK_CLIP
+    fi
     desc_w=$((avail - ${#status}))
     [[ $desc_w -lt 0 ]] && desc_w=0
-    printf '%3d  %s%s%s  %-*s  %s%-*s%s  ' "$number" "$color" "$box" "$UI_RESET" \
-        "$name_w" "$(pick_clip "$name" "$name_w")" "$UI_DIM" "$desc_w" "$(pick_clip "$detail" "$desc_w")" "$UI_RESET"
-    [[ -n "$count" ]] && printf '%-8s  ' "$count"
-    printf '%s\n' "$status"
+    if [[ $cursor == 1 ]]; then
+        mark="▸"
+        on="$UI_REV"
+        off="$UI_RESET$UI_REV"
+    fi
+    num="  "
+    [[ -n "$number" ]] && printf -v num '%2d' "$number"
+    pick_clip_v "$name" "$name_w"
+    name=$PICK_CLIP
+    pick_clip_v "$detail" "$desc_w"
+    printf -v line '%s%s%s  %s%s%s  %-*s  %s%-*s%s  ' "$on" "$mark" "$num" "$color" "$box" "$off" \
+        "$name_w" "$name" "$UI_DIM" "$desc_w" "$PICK_CLIP" "$off"
+    if [[ $extra_w -gt 0 ]]; then
+        pick_clip_v "$extra" "$extra_w"
+        printf -v line '%s%-*s  ' "$line" "$extra_w" "$PICK_CLIP"
+    fi
+    pick_add "$line$status$UI_RESET"
 }
 
-# pick_footer ERROR: the selected count, the error line, and the prompt.
+# pick_footer: a blank line, the selected count (and the number being typed), and the message line.
 pick_footer() {
-    local i marked=0
+    local i marked=0 text
     for ((i = 0; i < PICK_NITEMS; i++)); do [[ "${PICK_MARKS[i]}" == 1 ]] && marked=$((marked + 1)); done
-    printf '\n%sSelected: %d item(s)%s\n' "$UI_DIM" "$marked" "$UI_RESET"
-    printf '%s%s%s\n' "$UI_RED" "$1" "$UI_RESET"
-    printf '> '
+    text="Selected: $marked item(s)"
+    [[ -n "$PICK_PENDING" ]] && text="$text    Number: ${PICK_PENDING}_ (Enter applies, Esc cancels)"
+    pick_clip_v "$text" $((PICK_COLS - 1))
+    pick_add ""
+    pick_add "$UI_DIM$PICK_CLIP$UI_RESET"
+    pick_clip_v "$PICK_MSG" $((PICK_COLS - 1))
+    pick_add "$UI_RED$PICK_CLIP$UI_RESET"
 }
 
-# pick_show_groups ERROR: the groups screen. Every category fits on one line each.
-pick_show_groups() {
-    local g count text
-    printf '\033[2J\033[H%s%s%s\n' "$UI_BOLD" "$(pick_clip "$PICK_TITLE" $((PICK_COLS - 1)))" "$UI_RESET"
-    text="1-$PICK_NGROUPS toggle group, o<n> open group, a all, n none, Enter plan, q quit"
-    printf '%s%s%s\n\n' "$UI_DIM" "$(pick_clip "$text" $((PICK_COLS - 1)))" "$UI_RESET"
-    for ((g = 0; g < PICK_NGROUPS; g++)); do
+pick_draw_groups() {
+    local g count end cur unit
+    pick_fit_top "$PICK_TOP_G" "$PICK_CUR_G" "$PICK_NGROUPS"
+    PICK_TOP_G=$PICK_FIT
+    pick_title "$PICK_TITLE" "$PICK_TOP_G" "$PICK_NGROUPS"
+    pick_keyline "↑↓ move" "Space tick" "→ open" "/ filter" "a all" "n none" "Enter plan" "q quit" \
+        ${PICK_FZF:+"f fzf"} "1-$PICK_NGROUPS+Enter toggle" "o<n> open"
+    pick_add ""
+    end=$((PICK_TOP_G + PICK_VIS))
+    [[ $end -gt $PICK_NGROUPS ]] && end=$PICK_NGROUPS
+    for ((g = PICK_TOP_G; g < end; g++)); do
         count=${PICK_GROUP_COUNT[g]}
         pick_box "${PICK_GROUP_FIRST[g]}" "$count"
-        pick_line $((g + 1)) "$PICK_BOX_COLOR" "$PICK_BOX" "$PICK_NAME_W" "${PICK_GROUP_LABELS[g]}" \
-            "${PICK_GROUP_DETAILS[g]}" "$count item$([[ $count == 1 ]] || printf s)" "${PICK_GROUP_STATUS[g]}"
+        cur=0
+        [[ $g -eq $PICK_CUR_G ]] && cur=1
+        unit=items
+        [[ $count == 1 ]] && unit=item
+        pick_row "$cur" $((g + 1)) "$PICK_BOX_COLOR" "$PICK_BOX" "$PICK_NAME_W" "${PICK_GROUP_LABELS[g]}" \
+            "${PICK_GROUP_DETAILS[g]}" "$count $unit" 8 "${PICK_GROUP_STATUS[g]}"
     done
-    pick_footer "$1"
 }
 
-# pick_show_group ERROR: the open group's items. Pages only when the items do not fit.
-pick_show_group() {
-    local g=$PICK_OPEN first count pages start end r i title text
+pick_draw_group() {
+    local g=$PICK_OPEN first count end r i cur
     first=${PICK_GROUP_FIRST[g]}
     count=${PICK_GROUP_COUNT[g]}
-    pick_page_size
-    pages=$(((count + PICK_PAGE_SIZE - 1) / PICK_PAGE_SIZE))
-    [[ $pages -lt 1 ]] && pages=1
-    [[ $PICK_PAGE -ge $pages ]] && PICK_PAGE=$((pages - 1))
-    [[ $PICK_PAGE -lt 0 ]] && PICK_PAGE=0
-
-    title="$PICK_TITLE > ${PICK_GROUP_LABELS[g]}"
-    text="1-$count toggle item, a all, n none, b or Enter back, q quit"
-    if [[ $pages -gt 1 ]]; then
-        title="$title (page $((PICK_PAGE + 1))/$pages)"
-        text="$text, < > page"
-    fi
-    printf '\033[2J\033[H%s%s%s\n' "$UI_BOLD" "$(pick_clip "$title" $((PICK_COLS - 1)))" "$UI_RESET"
-    printf '%s%s%s\n\n' "$UI_DIM" "$(pick_clip "$text" $((PICK_COLS - 1)))" "$UI_RESET"
-
-    start=$((PICK_PAGE * PICK_PAGE_SIZE))
-    end=$((start + PICK_PAGE_SIZE))
+    pick_fit_top "$PICK_TOP_I" "$PICK_CUR_I" "$count"
+    PICK_TOP_I=$PICK_FIT
+    pick_title "$PICK_TITLE > ${PICK_GROUP_LABELS[g]}" "$PICK_TOP_I" "$count"
+    pick_keyline "↑↓ move" "Space tick" "← back" "/ filter" "a all" "n none" "q quit" ${PICK_FZF:+"f fzf"} \
+        "1-$count+Enter toggle"
+    pick_add ""
+    end=$((PICK_TOP_I + PICK_VIS))
     [[ $end -gt $count ]] && end=$count
-    for ((r = start; r < end; r++)); do
+    for ((r = PICK_TOP_I; r < end; r++)); do
         i=$((first + r))
         pick_box "$i" 1
-        pick_line $((r + 1)) "$PICK_BOX_COLOR" "$PICK_BOX" "$PICK_ITEM_NAME_W" "${PICK_ITEM_LABEL[i]}" \
-            "${PICK_ITEM_DETAIL[i]}" "" "${PICK_ITEM_STATE[i]}"
+        cur=0
+        [[ $r -eq $PICK_CUR_I ]] && cur=1
+        pick_row "$cur" $((r + 1)) "$PICK_BOX_COLOR" "$PICK_BOX" "$PICK_ITEM_NAME_W" "${PICK_ITEM_LABEL[i]}" \
+            "${PICK_ITEM_DETAIL[i]}" "" 0 "${PICK_ITEM_STATE[i]}"
     done
-    pick_footer "$1"
 }
 
-# pick_groups_key TOKEN: one key on the groups screen. Sets PICK_NEXT (quit or view) or PICK_ERROR.
-pick_groups_key() {
-    local token=$1 lower g i
-    lower="$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')"
-    if [[ "$token" =~ ^[0-9]+$ ]]; then
-        g=$((10#$token - 1))
-        if [[ $g -lt 0 || $g -ge $PICK_NGROUPS ]]; then
-            PICK_ERROR="No group $token."
-            return 0
-        fi
-        pick_toggle_range "${PICK_GROUP_FIRST[g]}" "${PICK_GROUP_COUNT[g]}"
-    elif [[ "$lower" =~ ^o([0-9]+)$ ]]; then
-        g=$((10#${BASH_REMATCH[1]} - 1))
-        if [[ $g -lt 0 || $g -ge $PICK_NGROUPS ]]; then
-            PICK_ERROR="No group ${BASH_REMATCH[1]}."
-            return 0
-        fi
-        PICK_OPEN=$g
-        PICK_PAGE=0
-        PICK_NEXT=view
+pick_draw_filter() {
+    local nmatch=${#PICK_MATCH[@]} end r i cur text cat_w
+    pick_fit_top "$PICK_TOP_F" "$PICK_CUR_F" "$nmatch"
+    PICK_TOP_F=$PICK_FIT
+    pick_title "$PICK_TITLE > Filter" "$PICK_TOP_F" "$nmatch"
+    pick_keyline "type to filter" "↑↓ move" "Space tick" "Backspace edit" "Enter or Esc done"
+    text="/$PICK_QUERY"
+    if [[ $nmatch -eq 0 ]]; then
+        text="${text}_    no item matches"
     else
-        case "$lower" in
-            q|quit) PICK_NEXT=quit ;;
-            a|all) pick_set_range 0 "$PICK_NITEMS" 1 ;;
-            n|none) pick_set_range 0 "$PICK_NITEMS" 0 ;;
-            *)
-                # A category key (core, dev-tools, ...) toggles that group, as a number does.
-                g=-1
-                for ((i = 0; i < PICK_NGROUPS; i++)); do
-                    if [[ "${PICK_GROUP_KEYS[i]}" == "$lower" ]]; then g=$i; break; fi
-                done
-                if [[ $g -lt 0 ]]; then
-                    PICK_ERROR="Unknown selection: $token"
-                else
-                    pick_toggle_range "${PICK_GROUP_FIRST[g]}" "${PICK_GROUP_COUNT[g]}"
-                fi
-                ;;
-        esac
+        text="${text}_    $nmatch of $PICK_NITEMS items"
     fi
+    pick_clip_v "$text" $((PICK_COLS - 1))
+    pick_add "$PICK_CLIP"
+    cat_w=$PICK_NAME_W
+    [[ $cat_w -gt 14 ]] && cat_w=14
+    end=$((PICK_TOP_F + PICK_VIS))
+    [[ $end -gt $nmatch ]] && end=$nmatch
+    for ((r = PICK_TOP_F; r < end; r++)); do
+        i=${PICK_MATCH[r]}
+        pick_box "$i" 1
+        cur=0
+        [[ $r -eq $PICK_CUR_F ]] && cur=1
+        pick_row "$cur" "" "$PICK_BOX_COLOR" "$PICK_BOX" "$PICK_ITEM_NAME_W" "${PICK_ITEM_LABEL[i]}" \
+            "${PICK_ITEM_DETAIL[i]}" "${PICK_GROUP_LABELS[${PICK_ITEM_GROUP[i]}]}" "$cat_w" "${PICK_ITEM_STATE[i]}"
+    done
 }
 
-# pick_group_key TOKEN: one key on an open group's screen. Sets PICK_NEXT (quit or view) or PICK_ERROR.
-pick_group_key() {
-    local token=$1 lower first count pages n
-    first=${PICK_GROUP_FIRST[PICK_OPEN]}
-    count=${PICK_GROUP_COUNT[PICK_OPEN]}
-    lower="$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')"
-    if [[ "$token" =~ ^[0-9]+$ ]]; then
-        n=$((10#$token))
-        if [[ $n -lt 1 || $n -gt $count ]]; then
-            PICK_ERROR="No item $token in this group."
-        elif [[ "${PICK_MARKS[first + n - 1]}" == 1 ]]; then
-            PICK_MARKS[first + n - 1]=0
-        else
-            PICK_MARKS[first + n - 1]=1
-        fi
+pick_draw() {
+    PICK_FRAME=$'\033[H'
+    pick_visible
+    case "$PICK_VIEW" in
+        groups) pick_draw_groups ;;
+        group) pick_draw_group ;;
+        filter) pick_draw_filter ;;
+    esac
+    pick_footer
+    printf '%s\033[J' "$PICK_FRAME"
+}
+
+# ── keys ─────────────────────────────────────────────────────────────────────
+
+# pick_read_byte: reads the byte after an Esc into PICK_BYTE. Returns 1 when none comes: a lone Esc.
+pick_read_byte() {
+    local b
+    PICK_BYTE=""
+    if [[ "$PICK_TTY" == 1 ]]; then
+        # dd, not read: bash's read resets the terminal to wait for a byte, and bash 3.2 has no read -t 0.1.
+        b="$(stty min 0 time 1 2>/dev/null; dd bs=1 count=1 2>/dev/null; stty min 1 time 0 2>/dev/null; printf x)"
+        b=${b%x}
+    else
+        IFS= read -rsn1 -d '' b || return 1
+    fi
+    [[ -n "$b" ]] || return 1
+    PICK_BYTE=$b
+}
+
+# pick_read_escape: after an Esc, sets PICK_KEY to an arrow or paging key, or ESC. A byte that does not
+# start a sequence is kept for the next pick_read_key.
+pick_read_escape() {
+    local c seq=""
+    PICK_KEY=ESC
+    pick_read_byte || return 0
+    if [[ "$PICK_BYTE" != "[" && "$PICK_BYTE" != "O" ]]; then
+        PICK_PUSHBACK=$PICK_BYTE
         return 0
     fi
-    case "$lower" in
-        q|quit) PICK_NEXT=quit ;;
-        b|back) PICK_OPEN=-1; PICK_NEXT=view ;;
-        a|all) pick_set_range "$first" "$count" 1 ;;
-        n|none) pick_set_range "$first" "$count" 0 ;;
-        '>'|'<')
-            pick_page_size
-            pages=$(((count + PICK_PAGE_SIZE - 1) / PICK_PAGE_SIZE))
-            if [[ "$lower" == '>' && $PICK_PAGE -lt $((pages - 1)) ]]; then PICK_PAGE=$((PICK_PAGE + 1)); fi
-            if [[ "$lower" == '<' && $PICK_PAGE -gt 0 ]]; then PICK_PAGE=$((PICK_PAGE - 1)); fi
-            ;;
-        *) PICK_ERROR="Unknown selection: $token" ;;
+    # The rest of a CSI or SS3 sequence is already on its way: digits and ; then one final byte.
+    while IFS= read -rsn1 -d '' -t 1 c; do
+        seq="$seq$c"
+        case "$c" in [0-9\;]) ;; *) break ;; esac
+        [[ ${#seq} -gt 8 ]] && break
+    done
+    case "$seq" in
+        A) PICK_KEY=UP ;;
+        B) PICK_KEY=DOWN ;;
+        C) PICK_KEY=RIGHT ;;
+        D) PICK_KEY=LEFT ;;
+        H|1~|7~) PICK_KEY=HOME ;;
+        F|4~|8~) PICK_KEY=END ;;
+        5~) PICK_KEY=PGUP ;;
+        6~) PICK_KEY=PGDN ;;
+        *) PICK_KEY="" ;;
     esac
+}
+
+# pick_read_key: sets PICK_KEY to UP DOWN LEFT RIGHT HOME END PGUP PGDN ESC ENTER SPACE BS or the character
+# typed. Returns 1 at the end of input, 2 when a terminal sends nothing for a second.
+pick_read_key() {
+    local c=""
+    PICK_KEY=""
+    if [[ -n "$PICK_PUSHBACK" ]]; then
+        c=$PICK_PUSHBACK
+        PICK_PUSHBACK=""
+    elif [[ "$PICK_TTY" == 1 ]]; then
+        IFS= read -rsn1 -d '' -t 1 c || { [[ -n "$c" ]] || return 2; }
+    else
+        IFS= read -rsn1 -d '' c || return 1
+    fi
+    case "$c" in
+        $'\n' | $'\r') PICK_KEY=ENTER ;;
+        ' ') PICK_KEY=SPACE ;;
+        $'\177' | $'\010') PICK_KEY=BS ;;
+        $'\033') pick_read_escape ;;
+        *) PICK_KEY=$c ;;
+    esac
+    return 0
+}
+
+# pick_move CURSOR_VAR DELTA COUNT: moves a cursor by DELTA rows, within 0 and COUNT - 1.
+pick_move() {
+    local cur=$((${!1} + $2))
+    [[ $cur -ge $3 ]] && cur=$(($3 - 1))
+    [[ $cur -lt 0 ]] && cur=0
+    eval "$1=$cur"
+}
+
+# pick_move_key CURSOR_VAR COUNT: handles the movement keys. Returns 1 for any other key.
+pick_move_key() {
+    case "$PICK_KEY" in
+        UP) pick_move "$1" -1 "$2" ;;
+        DOWN) pick_move "$1" 1 "$2" ;;
+        PGUP) pick_move "$1" $((-PICK_VIS)) "$2" ;;
+        PGDN) pick_move "$1" "$PICK_VIS" "$2" ;;
+        HOME) eval "$1=0" ;;
+        END) pick_move "$1" "$2" "$2" ;;
+        *) return 1 ;;
+    esac
+}
+
+pick_open() {
+    PICK_OPEN=$1
+    PICK_VIEW=group
+    PICK_CUR_I=0
+    PICK_TOP_I=0
+}
+
+pick_toggle_item() {
+    if [[ "${PICK_MARKS[$1]}" == 1 ]]; then PICK_MARKS[$1]=0; else PICK_MARKS[$1]=1; fi
+}
+
+# pick_commit: applies the number typed (PICK_PENDING): toggles that group or item, or opens group n after o.
+pick_commit() {
+    local p=$PICK_PENDING open=0 n first count
+    PICK_PENDING=""
+    if [[ "$p" == o* ]]; then
+        open=1
+        p=${p#o}
+    fi
+    [[ -n "$p" ]] || return 0
+    n=$((10#$p))
+    if [[ "$PICK_VIEW" == groups ]]; then
+        if [[ $n -lt 1 || $n -gt $PICK_NGROUPS ]]; then
+            PICK_MSG="No group $p."
+            return 0
+        fi
+        PICK_CUR_G=$((n - 1))
+        if [[ $open == 1 ]]; then
+            pick_open "$PICK_CUR_G"
+        else
+            pick_toggle_range "${PICK_GROUP_FIRST[PICK_CUR_G]}" "${PICK_GROUP_COUNT[PICK_CUR_G]}"
+        fi
+    else
+        first=${PICK_GROUP_FIRST[PICK_OPEN]}
+        count=${PICK_GROUP_COUNT[PICK_OPEN]}
+        if [[ $open == 1 || $n -lt 1 || $n -gt $count ]]; then
+            PICK_MSG="No item $p in this group."
+            return 0
+        fi
+        PICK_CUR_I=$((n - 1))
+        pick_toggle_item $((first + n - 1))
+    fi
+}
+
+# pick_number_key: a key while a number is being typed. Returns 1 when the key should still do its own job
+# (any key but a digit, Backspace, Esc, Enter, Space or a comma applies the number first).
+pick_number_key() {
+    case "$PICK_KEY" in
+        [0-9]) [[ ${#PICK_PENDING} -lt 4 ]] && PICK_PENDING="$PICK_PENDING$PICK_KEY" ;;
+        BS) PICK_PENDING=${PICK_PENDING%?} ;;
+        ESC) PICK_PENDING="" ;;
+        ENTER | SPACE | ,) pick_commit ;;
+        *) pick_commit; return 1 ;;
+    esac
+    return 0
+}
+
+pick_unknown_key() {
+    case "$PICK_KEY" in
+        "" | ESC | LEFT | RIGHT | ENTER | SPACE | BS) ;;
+        [[:print:]]) PICK_MSG="Unknown key: $PICK_KEY" ;;
+    esac
+}
+
+pick_key_groups() {
+    local first=${PICK_GROUP_FIRST[PICK_CUR_G]} count=${PICK_GROUP_COUNT[PICK_CUR_G]}
+    pick_move_key PICK_CUR_G "$PICK_NGROUPS" && return 0
+    case "$PICK_KEY" in
+        k) pick_move PICK_CUR_G -1 "$PICK_NGROUPS" ;;
+        j) pick_move PICK_CUR_G 1 "$PICK_NGROUPS" ;;
+        SPACE) pick_toggle_range "$first" "$count" ;;
+        RIGHT | l) pick_open "$PICK_CUR_G" ;;
+        ENTER) if pick_collect; then PICK_NEXT=plan; else pick_open "$PICK_CUR_G"; fi ;;
+        /) pick_filter_start ;;
+        a | A) pick_set_range 0 "$PICK_NITEMS" 1 ;;
+        n | N) pick_set_range 0 "$PICK_NITEMS" 0 ;;
+        q | Q | $'\004') PICK_NEXT=quit ;;
+        o | O) PICK_PENDING=o ;;
+        [0-9]) PICK_PENDING=$PICK_KEY ;;
+        f | F) if [[ -n "$PICK_FZF" ]]; then pick_fzf; else pick_unknown_key; fi ;;
+        *) pick_unknown_key ;;
+    esac
+}
+
+pick_key_group() {
+    local first=${PICK_GROUP_FIRST[PICK_OPEN]} count=${PICK_GROUP_COUNT[PICK_OPEN]}
+    pick_move_key PICK_CUR_I "$count" && return 0
+    case "$PICK_KEY" in
+        k) pick_move PICK_CUR_I -1 "$count" ;;
+        j) pick_move PICK_CUR_I 1 "$count" ;;
+        SPACE) pick_toggle_item $((first + PICK_CUR_I)) ;;
+        LEFT | h | ESC | b | B | ENTER) PICK_VIEW=groups ;;
+        /) pick_filter_start ;;
+        a | A) pick_set_range "$first" "$count" 1 ;;
+        n | N) pick_set_range "$first" "$count" 0 ;;
+        q | Q | $'\004') PICK_NEXT=quit ;;
+        [0-9]) PICK_PENDING=$PICK_KEY ;;
+        f | F) if [[ -n "$PICK_FZF" ]]; then pick_fzf; else pick_unknown_key; fi ;;
+        *) pick_unknown_key ;;
+    esac
+}
+
+pick_filter_start() {
+    PICK_FROM=$PICK_VIEW
+    PICK_VIEW=filter
+    PICK_QUERY=""
+    PICK_CUR_F=0
+    PICK_TOP_F=0
+    pick_filter_match
+}
+
+# pick_filter_match: PICK_MATCH lists the items whose name, category or description contains PICK_QUERY,
+# ignoring case.
+pick_filter_match() {
+    local i restore=false
+    PICK_MATCH=()
+    if ! shopt -q nocasematch; then
+        restore=true
+        shopt -s nocasematch
+    fi
+    for ((i = 0; i < PICK_NITEMS; i++)); do
+        [[ "${PICK_ITEM_HAY[i]}" == *"$PICK_QUERY"* ]] && PICK_MATCH+=("$i")
+    done
+    [[ "$restore" == true ]] && shopt -u nocasematch
+    PICK_CUR_F=0
+    PICK_TOP_F=0
+}
+
+pick_key_filter() {
+    local n=${#PICK_MATCH[@]}
+    pick_move_key PICK_CUR_F "$n" && return 0
+    case "$PICK_KEY" in
+        ENTER | ESC) PICK_VIEW=$PICK_FROM ;;
+        BS) PICK_QUERY=${PICK_QUERY%?}; pick_filter_match ;;
+        $'\025') PICK_QUERY=""; pick_filter_match ;;
+        SPACE) [[ $n -gt 0 ]] && pick_toggle_item "${PICK_MATCH[PICK_CUR_F]}" ;;
+        LEFT | RIGHT | "") ;;
+        [[:print:]]) PICK_QUERY="$PICK_QUERY$PICK_KEY"; pick_filter_match ;;
+    esac
+    return 0
+}
+
+# pick_fzf: fzf --multi over every item; the items chosen there are ticked.
+pick_fzf() {
+    local i out name
+    local -a lines=()
+    for ((i = 0; i < PICK_NITEMS; i++)); do
+        lines+=("${PICK_ITEM_LABEL[i]}"$'\t'"${PICK_GROUP_LABELS[${PICK_ITEM_GROUP[i]}]}"$'\t'"${PICK_ITEM_DETAIL[i]}"$'\t'"${PICK_ITEM_STATE[i]}")
+    done
+    out="$(printf '%s\n' "${lines[@]}" | fzf --multi --delimiter=$'\t' --prompt='filter> ' \
+        --header='Tab ticks, Enter applies, Esc cancels')" || out=""
+    # fzf leaves its own alternate screen and shows the cursor; take the picker's screen back.
+    [[ "$PICK_TTY" == 1 ]] && printf '\033[?1049h\033[?25l\033[2J'
+    while IFS=$'\t' read -r name _; do
+        [[ -n "$name" ]] || continue
+        for ((i = 0; i < PICK_NITEMS; i++)); do
+            [[ "${PICK_ITEM_LABEL[i]}" == "$name" ]] && PICK_MARKS[i]=1
+        done
+    done <<< "$out"
+}
+
+# ── terminal ─────────────────────────────────────────────────────────────────
+
+# pick_tty_start: on a terminal, saves its settings and traps, turns off echo and line mode, and switches to
+# the alternate screen with the cursor hidden. Without one (the scripted test) it changes nothing.
+pick_tty_start() {
+    PICK_TTY=0
+    [[ -t 0 && -t 1 ]] || return 0
+    PICK_SAVED_TRAPS="$(trap -p INT TERM EXIT WINCH)"
+    PICK_STTY="$(stty -g 2>/dev/null)"
+    PICK_TTY=1
+    trap 'pick_tty_end; exit 130' INT
+    trap 'pick_tty_end; exit 143' TERM
+    trap 'pick_tty_end' EXIT
+    trap 'PICK_WINCH=1' WINCH
+    stty -echo -icanon min 1 time 0 2>/dev/null
+    printf '\033[?1049h\033[?25l\033[2J'
+}
+
+# pick_tty_end: puts the terminal back as pick_tty_start found it, and the caller's traps.
+pick_tty_end() {
+    [[ "$PICK_TTY" == 1 ]] || return 0
+    PICK_TTY=0
+    stty "$PICK_STTY" 2>/dev/null || stty sane 2>/dev/null
+    printf '\033[?25h\033[?1049l'
+    trap - INT TERM EXIT WINCH
+    eval "$PICK_SAVED_TRAPS"
 }
 
 # pick_collect: fills PICK_RESULT with the marked items. Returns 1 when none are marked.
@@ -294,16 +637,73 @@ pick_collect() {
     [[ ${#PICK_RESULT[@]} -gt 0 ]]
 }
 
+# pick_loop: reads keys and redraws until the user plans (returns 0) or quits (returns 1).
+pick_loop() {
+    local status rows cols
+    pick_size
+    pick_draw
+    while true; do
+        pick_read_key
+        status=$?
+        [[ $status -eq 1 ]] && return 1
+        if [[ $status -eq 2 ]]; then
+            # No key for a second: redraw only when the terminal was resized.
+            rows=$PICK_ROWS
+            cols=$PICK_COLS
+            pick_size
+            if [[ "$PICK_WINCH" == 1 || $rows != "$PICK_ROWS" || $cols != "$PICK_COLS" ]]; then
+                PICK_WINCH=0
+                pick_draw
+            fi
+            continue
+        fi
+        PICK_NEXT=""
+        PICK_MSG=""
+        if [[ -n "$PICK_PENDING" ]] && pick_number_key; then
+            :
+        else
+            case "$PICK_VIEW" in
+                groups) pick_key_groups ;;
+                group) pick_key_group ;;
+                filter) pick_key_filter ;;
+            esac
+        fi
+        case "$PICK_NEXT" in
+            quit) return 1 ;;
+            plan) return 0 ;;
+        esac
+        pick_size
+        pick_draw
+    done
+}
+
 ui_pick() {
-    local g i input error="" token
-    local -a tokens
+    local g i status
     PICK_NGROUPS=${#PICK_GROUP_LABELS[@]}
     PICK_NITEMS=${#PICK_ITEM_VALUE[@]}
     PICK_MARKS=()
     for ((i = 0; i < PICK_NITEMS; i++)); do PICK_MARKS[i]=0; done
     PICK_RESULT=()
-    PICK_OPEN=-1
-    PICK_PAGE=0
+    PICK_OPEN=0
+    PICK_VIEW=groups
+    PICK_FROM=groups
+    PICK_CUR_G=0
+    PICK_CUR_I=0
+    PICK_CUR_F=0
+    PICK_TOP_G=0
+    PICK_TOP_I=0
+    PICK_TOP_F=0
+    PICK_VIS=3
+    PICK_PENDING=""
+    PICK_PUSHBACK=""
+    PICK_MSG=""
+    PICK_NEXT=""
+    PICK_QUERY=""
+    PICK_MATCH=()
+    PICK_WINCH=0
+    PICK_TTY=0
+    PICK_FZF=""
+    if [[ "${FRESH_START_PICKER:-}" != builtin ]] && command -v fzf >/dev/null 2>&1; then PICK_FZF=1; fi
 
     # Items of a category are adjacent: each category has a first item index and a count.
     PICK_GROUP_FIRST=()
@@ -312,10 +712,13 @@ ui_pick() {
         PICK_GROUP_FIRST[g]=0
         PICK_GROUP_COUNT[g]=0
     done
+    PICK_ITEM_HAY=()
     for ((i = 0; i < PICK_NITEMS; i++)); do
         g=${PICK_ITEM_GROUP[i]}
         [[ ${PICK_GROUP_COUNT[g]} -eq 0 ]] && PICK_GROUP_FIRST[g]=$i
         PICK_GROUP_COUNT[g]=$((PICK_GROUP_COUNT[g] + 1))
+        # The filter's search text: name, category key and label, description.
+        PICK_ITEM_HAY[i]="${PICK_ITEM_LABEL[i]}"$'\t'"${PICK_GROUP_KEYS[g]}"$'\t'"${PICK_GROUP_LABELS[g]}"$'\t'"${PICK_ITEM_DETAIL[i]}"
     done
 
     # Name columns fit the longest name, within fixed bounds.
@@ -330,37 +733,9 @@ ui_pick() {
     done
     [[ $PICK_ITEM_NAME_W -gt 28 ]] && PICK_ITEM_NAME_W=28
 
-    while true; do
-        pick_size
-        if [[ $PICK_OPEN -lt 0 ]]; then pick_show_groups "$error"; else pick_show_group "$error"; fi
-        error=""
-        read -r input || return 1
-        input="${input//,/ }"
-        read -r -a tokens <<< "$input"
-
-        if [[ ${#tokens[@]} -eq 0 ]]; then
-            # Enter: back from a group, or plan from the groups screen.
-            if [[ $PICK_OPEN -ge 0 ]]; then
-                PICK_OPEN=-1
-                continue
-            fi
-            if pick_collect; then return 0; fi
-            error="Select at least one item."
-            continue
-        fi
-
-        for token in "${tokens[@]}"; do
-            PICK_NEXT=""
-            PICK_ERROR=""
-            if [[ $PICK_OPEN -lt 0 ]]; then pick_groups_key "$token"; else pick_group_key "$token"; fi
-            case "$PICK_NEXT" in
-                quit) return 1 ;;
-                view) break ;;
-            esac
-            if [[ -n "$PICK_ERROR" ]]; then
-                error="$PICK_ERROR"
-                break
-            fi
-        done
-    done
+    pick_tty_start
+    pick_loop
+    status=$?
+    pick_tty_end
+    return $status
 }
