@@ -92,14 +92,45 @@ export function toolFingerprint(tool: BridgeTool): string {
   return JSON.stringify([tool.hostName, tool.description, tool.inputSchema]);
 }
 
-/** The bridge tool a Vibe tool-call title names (`mcp_pi.<tool>` or `pi_<tool>`), if any. */
+/** Verbs Vibe puts before a tool name in titles and status lines ("Run mcp_pi.x", "Waiting for approval to run mcp_pi.x"). */
+const TITLE_VERB = /^(?:waiting for approval to run|approve|running|run|ran|calling|call)\s+/i;
+
+/** The bridge tool a Vibe tool-call title names (`mcp_pi.<tool>` or `pi_<tool>`, optionally after a verb), if any. */
 export function bridgeToolFromTitle(title: string | undefined): string | undefined {
-  const value = title?.trim();
+  const value = title?.trim().replace(TITLE_VERB, "");
   if (!value) return undefined;
   for (const prefix of [`mcp_${BRIDGE_SERVER}.`, `${BRIDGE_SERVER}_`]) {
-    if (value.startsWith(prefix)) return value.slice(prefix.length).split(/\s/)[0];
+    if (value.startsWith(prefix)) return value.slice(prefix.length).split(/\s/)[0] || undefined;
   }
   return undefined;
+}
+
+/** What Vibe tells us about one tool call, from `tool_call` updates and `session/request_permission`. */
+export interface ToolCallInfo {
+  title?: string;
+  /** Vibe's structured tool name (`_meta.tool_name`, e.g. `mcp_pi.call_tool` or `read_file`). */
+  toolName?: string;
+}
+
+/** The structured tool name in an ACP tool call's `_meta` (Vibe 3.x sets `tool_name`). */
+export function metaToolName(call: { _meta?: unknown; fieldMeta?: unknown } | undefined): string | undefined {
+  for (const meta of [call?._meta, call?.fieldMeta]) {
+    if (meta && typeof meta === "object") {
+      const name = (meta as Record<string, unknown>).tool_name;
+      if (typeof name === "string" && name.trim()) return name.trim();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The bridge tool a Vibe tool call is, or undefined for anything else (Vibe's own tools).
+ * The structured name decides when present, so a native tool cannot pass on its title alone.
+ */
+export function bridgeToolOf(info: ToolCallInfo | undefined): string | undefined {
+  if (!info) return undefined;
+  if (info.toolName) return bridgeToolFromTitle(info.toolName);
+  return bridgeToolFromTitle(info.title);
 }
 
 function truncate(text: string): string {

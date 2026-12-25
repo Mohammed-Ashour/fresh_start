@@ -20,7 +20,9 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { AcpConnection, abortError, type AcpConfigOption, type AcpContent, type AcpPromptResult, type AcpUpdate } from "./acp.ts";
-import { Bridge, bridgeToolFromTitle, toolFingerprint, type BridgeResult, type BridgeTool, type McpContent, type Park } from "./bridge.ts";
+import {
+  Bridge, bridgeToolOf, metaToolName, toolFingerprint, type BridgeResult, type BridgeTool, type McpContent, type Park, type ToolCallInfo,
+} from "./bridge.ts";
 import { cacheDir, findVibeAcp, makeTempDir, removeTree, resolveVibeHome, stageHome, sweepStaleTemp, vibeEnv, type StagedHome } from "./home.ts";
 import {
   PromptBuilder, fingerprint, hasContent, ignorable, isPrefix, renderDelta, renderReplay, renderSystemUpdate, resultContent,
@@ -42,7 +44,15 @@ const CLOSED_MESSAGE = "The Mistral Vibe pool is closed.";
 
 export type SteerMode = "inline" | "followup" | "off";
 const STEER_MODES: readonly SteerMode[] = ["inline", "followup", "off"];
-export type Stage = "starting" | "thinking" | "replying" | "tool" | "idle";
+/**
+ * Turn progress for the host's status. `tool` is a Vibe-internal step (its tool search, a native tool
+ * it tried), `blocked` a Vibe tool the plugin or Vibe refused, `compacting` Vibe's own compaction;
+ * these three carry a short detail.
+ */
+export type Stage = "starting" | "thinking" | "replying" | "tool" | "blocked" | "compacting" | "idle";
+
+/** How long a permission request for a call Vibe has not announced yet waits for its `tool_call` update. */
+const PERMISSION_LOOKUP_MS = 1_000;
 
 export interface PoolOptions {
   command?: string;
@@ -148,6 +158,8 @@ interface Worker {
   parks: Map<string, Park>;
   queue: Park[];
   announced: Set<string>;
+  /** Title and structured name of each tool call Vibe announced, for its permission requests (which carry only the id). */
+  calls: Map<string, ToolCallInfo>;
   sink?: TurnRequest;
   buffered: AcpUpdate[];
   usage: Usage3;
@@ -344,16 +356,46 @@ export class VibePool {
   }
 
   private async onRequest(proc: Proc, method: string, params: any): Promise<unknown> {
-    if (method === "session/request_permission") {
-      // Host tools run with the host's own approvals; anything else stays denied.
-      const title: string | undefined = params?.toolCall?.title;
-      const options: { optionId: string; kind?: string }[] = params?.options ?? [];
-      const allow = options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind?.startsWith("allow"));
-      if (bridgeToolFromTitle(title) && allow) return { outcome: { outcome: "selected", optionId: allow.optionId } };
-      return { outcome: { outcome: "cancelled" } };
-    }
+    if (method === "session/request_permission") return this.onPermission(params);
     void proc;
     return undefined;
+  }
+
+  /**
+   * Host tools run with the host's own approvals, so a bridged call is always approved here; anything
+   * else (a Vibe tool) is always refused. Vibe 3.x sends only the call's id for a call in the main
+   * session, so the title and structured name come from its earlier `tool_call` update.
+   */
+  private async onPermission(params: any): Promise<unknown> {
+    const call = params?.toolCall ?? {};
+    const id: string | undefined = typeof call.toolCallId === "string" ? call.toolCallId : undefined;
+    const sessionId: string | undefined = typeof params?.sessionId === "string" ? params.sessionId : undefined;
+    const own: ToolCallInfo = {
+      ...(typeof call.title === "string" && call.title.trim() ? { title: call.title } : {}),
+      ...(metaToolName(call) ? { toolName: metaToolName(call) } : {}),
+    };
+    let worker = sessionId ? this.findWorker(sessionId) : undefined;
+    let known = id && worker ? worker.calls.get(id) : undefined;
+    if (!own.title && !own.toolName && !known && id && worker) {
+      // The update normally comes first; give a late one a moment.
+      const until = Date.now() + PERMISSION_LOOKUP_MS;
+      while (!known && Date.now() < until && !this.closed) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        worker = this.findWorker(sessionId!) ?? worker;
+        known = worker.calls.get(id);
+      }
+    }
+    const info: ToolCallInfo = { ...known, ...own };
+    const bridged = bridgeToolOf(info);
+    const options: { optionId: string; kind?: string }[] = Array.isArray(params?.options) ? params.options : [];
+    const allow = options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind?.startsWith("allow"));
+    const label = info.toolName ?? info.title ?? id ?? "unknown tool";
+    this.log("permission", { tool: label, bridged: Boolean(bridged), allowed: Boolean(bridged && allow) });
+    if (bridged && allow) return { outcome: { outcome: "selected", optionId: allow.optionId } };
+    worker?.sink?.onStage?.("blocked", label);
+    const reject = options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind?.startsWith("reject"));
+    if (reject) return { outcome: { outcome: "selected", optionId: reject.optionId } };
+    return { outcome: { outcome: "cancelled" } };
   }
 
   // ── warm spare ─────────────────────────────────────────────────────────────
@@ -483,7 +525,7 @@ export class VibePool {
   private blankWorker(proc: Proc, sessionId: string, configOptions: AcpConfigOption[] | null | undefined): Worker {
     return {
       proc, sessionId, applied: {}, configOptions: configOptions ?? [], synced: [], undelivered: [], parks: new Map(), queue: [],
-      announced: new Set(), buffered: [], usage: { input: 0, output: 0, cacheRead: 0 }, interrupted: false, compaction: false,
+      announced: new Set(), calls: new Map(), buffered: [], usage: { input: 0, output: 0, cacheRead: 0 }, interrupted: false, compaction: false,
       lastUsed: Date.now(), waiters: new Set(),
     };
   }
@@ -687,15 +729,27 @@ export class VibePool {
       const title = typeof update.title === "string" ? update.title : "";
       if (meta?.checkpoint_kind === "compaction" || /^(compacting|compacted) conversation history|^compaction failed/i.test(title.trim())) {
         worker.compaction = true;
+        worker.sink?.onStage?.("compacting", "compacting its context");
         this.wakeAll(worker);
         return;
       }
       const id = update.toolCallId;
+      const seen = id ? worker.calls.get(id) : undefined;
+      const toolName = metaToolName(update);
+      const info: ToolCallInfo = { ...seen, ...(title.trim() ? { title } : {}), ...(toolName ? { toolName } : {}) };
+      if (id) worker.calls.set(id, info);
+      const bridged = bridgeToolOf(info) !== undefined;
+      const finished = update.status === "completed" || update.status === "failed";
       if (id) {
-        if (update.status === "completed" || update.status === "failed") worker.announced.delete(id);
-        else if (bridgeToolFromTitle(title)) worker.announced.add(id);
+        if (finished) worker.announced.delete(id);
+        else if (bridged) worker.announced.add(id);
       }
-      if (title && !bridgeToolFromTitle(title)) worker.sink?.onStage?.("tool", title);
+      if (!bridged) {
+        // A Vibe-internal step (tool search, a native tool it tried): never silent in the host.
+        const label = info.title ?? info.toolName;
+        if (update.status === "failed" && label) worker.sink?.onStage?.("blocked", label);
+        else if (title && !finished) worker.sink?.onStage?.("tool", title);
+      }
       return;
     }
     if (kind !== "agent_message_chunk" && kind !== "agent_thought_chunk") return;
@@ -725,6 +779,7 @@ export class VibePool {
     const state: PromptState = { done: false };
     worker.prompt = state;
     worker.announced.clear();
+    worker.calls.clear();
     worker.buffered = [];
     worker.proc.conn.request<AcpPromptResult>("session/prompt", { sessionId: worker.sessionId, prompt: blocks }).then(
       (result) => { state.result = result; },

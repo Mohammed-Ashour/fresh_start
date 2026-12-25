@@ -12,6 +12,15 @@
 //   SLOW                       stream "." every 30 ms until cancelled
 //   COMPACT                    report a Vibe compaction and wait
 //   REFUSE                     end with stopReason "refusal"
+//   NATIVE:<tool>              Vibe 3.x native tool: announce it (`_meta.tool_name` <tool>), ask permission
+//                              with only the call id, reply "native:<optionId|cancelled>"; never runs it
+//   PERMIT:<name>              Vibe 3.x bridged call: announce `mcp_pi.<name>`, ask permission with only
+//                              the call id, call the tool when allowed; reply "permit:<outcome>:<result>"
+//   PERMIT_TITLE:<title>       ask permission for an unannounced call titled <title> ("+" is a space);
+//                              reply "title:<outcome>"
+//   SPOOF                      announce a call titled "mcp_pi.codemode" whose `_meta.tool_name` is "bash"
+//                              and ask permission; reply "spoof:<outcome>"
+//   SEARCH                     a Vibe-internal step ("Searching for relevant tools"), then a normal reply
 //   anything else              thought + "reply <n>: <last line>"
 // A tool result starting with STILL RUNNING is polled through bridge_poll_result, as Vibe does.
 // Env: FAKE_LOG, FAKE_INIT_DELAY_MS, FAKE_NO_IMAGES=1, FAKE_SIGNED_OUT=1, FAKE_LIST_AT=prompt,
@@ -37,6 +46,26 @@ const send = (msg) => {
   process.stdout.write(line.slice(2 * a));
 };
 const update = (sessionId, u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } });
+// Requests to the client (session/request_permission), answered through `pending`.
+const pending = new Map();
+let nextRequest = 1;
+const ask = (method, params) => new Promise((resolve, reject) => {
+  const id = `fake-${nextRequest++}`;
+  pending.set(id, { resolve, reject });
+  send({ jsonrpc: "2.0", id, method, params });
+});
+// Vibe 3.2.9's options for a tool approval (acp/utils.py ToolOption).
+const PERMISSION_OPTIONS = [
+  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+  { optionId: "allow_always", name: "Allow for this session", kind: "allow_always" },
+  { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+];
+async function permission(s, toolCall) {
+  const response = await ask("session/request_permission", { sessionId: s.id, toolCall, options: PERMISSION_OPTIONS });
+  const outcome = response?.outcome?.outcome === "selected" ? response.outcome.optionId : (response?.outcome?.outcome ?? "none");
+  log("permission", { session: s.id, toolCall, outcome });
+  return outcome;
+}
 const sessions = new Map();
 const models = { "fake-one": ["off", "low", "high"], "fake-two": ["low", "high", "max"] };
 let promptCount = 0;
@@ -120,6 +149,51 @@ async function runPrompt(s, blocks, prompt) {
     return { stopReason: "cancelled" };
   }
   if (text.includes("REFUSE")) return { stopReason: "refusal" };
+  const native = text.match(/NATIVE:([\w.-]+)/);
+  if (native) {
+    const toolCallId = `effect-${randomUUID()}`;
+    update(s.id, { sessionUpdate: "tool_call", toolCallId, title: `Reading /etc/${native[1]}`, kind: "read", status: "pending", _meta: { tool_name: native[1], effect_kind: "tool" } });
+    const outcome = await permission(s, { toolCallId });
+    update(s.id, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+    update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `native:${outcome}` } });
+    return { stopReason: "end_turn" };
+  }
+  const permit = text.match(/PERMIT:([\w-]+)/);
+  if (permit) {
+    const toolCallId = `effect-${randomUUID()}`;
+    update(s.id, { sessionUpdate: "tool_call", toolCallId, title: `mcp_pi.${permit[1]}`, kind: "other", status: "pending", _meta: { tool_name: `mcp_pi.${permit[1]}`, effect_kind: "tool" } });
+    const outcome = await permission(s, { toolCallId });
+    let result = "not-run";
+    if (outcome.startsWith("allow")) {
+      const r = await mcp(s, "tools/call", { name: permit[1], arguments: { n: 1 } });
+      result = r.content.filter((c) => c.type === "text").map((c) => c.text).join("");
+      log("toolResult", { session: s.id, name: permit[1], text: result, images: 0, isError: Boolean(r.isError) });
+    }
+    update(s.id, { sessionUpdate: "tool_call_update", toolCallId, status: outcome.startsWith("allow") ? "completed" : "failed" });
+    update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `permit:${outcome}:${result}` } });
+    return { stopReason: "end_turn" };
+  }
+  const titled = text.match(/PERMIT_TITLE:(\S+)/);
+  if (titled) {
+    const outcome = await permission(s, { toolCallId: `effect-${randomUUID()}`, title: titled[1].replaceAll("+", " ") });
+    update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `title:${outcome}` } });
+    return { stopReason: "end_turn" };
+  }
+  if (text.includes("SPOOF")) {
+    const toolCallId = `effect-${randomUUID()}`;
+    update(s.id, { sessionUpdate: "tool_call", toolCallId, title: "mcp_pi.codemode", status: "pending", _meta: { tool_name: "bash" } });
+    const outcome = await permission(s, { toolCallId });
+    update(s.id, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+    update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `spoof:${outcome}` } });
+    return { stopReason: "end_turn" };
+  }
+  if (text.includes("SEARCH")) {
+    update(s.id, { sessionUpdate: "tool_call", toolCallId: "search-1", title: "Searching for relevant tools", kind: "search", status: "in_progress" });
+    await new Promise((r) => setTimeout(r, 20));
+    update(s.id, { sessionUpdate: "tool_call_update", toolCallId: "search-1", status: "completed" });
+    update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "searched" } });
+    return { stopReason: "end_turn" };
+  }
   if (text.includes("COMPACT")) {
     update(s.id, { sessionUpdate: "tool_call", toolCallId: "c1", title: "Compacting conversation history", status: "in_progress" });
     while (!prompt.cancelled) await new Promise((r) => setTimeout(r, 20));
@@ -182,7 +256,7 @@ const handlers = {
   async initialize() {
     const delay = Number(process.env.FAKE_INIT_DELAY_MS ?? 0);
     if (delay) await new Promise((r) => setTimeout(r, delay));
-    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS, SAVE_DIR: process.env.VIBE_SESSION_LOGGING__SAVE_DIR } });
+    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS, SAVE_DIR: process.env.VIBE_SESSION_LOGGING__SAVE_DIR, APPROVAL: process.env.VIBE_DEFAULT_APPROVAL_POLICY, AUTO_APPROVE: process.env.VIBE_ENABLE_AUTO_APPROVE } });
     return {
       protocolVersion: 1,
       agentInfo: { name: "fake-vibe", version: "0.0.1" },
@@ -255,6 +329,12 @@ process.stdin.on("data", (chunk) => {
     const line = buffer.slice(0, i); buffer = buffer.slice(i + 1);
     if (!line.trim()) continue;
     const msg = JSON.parse(line);
+    if (msg.method === undefined && msg.id !== undefined && pending.has(msg.id)) {
+      const waiter = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) waiter.reject(new Error(msg.error.message)); else waiter.resolve(msg.result);
+      continue;
+    }
     if (msg.method === "session/cancel") {
       log("cancel", { session: msg.params.sessionId });
       const s = sessions.get(msg.params.sessionId);

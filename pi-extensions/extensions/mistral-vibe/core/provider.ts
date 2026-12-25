@@ -9,7 +9,7 @@
 import { appendFileSync } from "node:fs";
 import { isAbortError } from "./acp.ts";
 import { projectTools, type BridgeTool } from "./bridge.ts";
-import { knownModels, resolveThinking, writeHints } from "./discovery.ts";
+import { hostLevel, knownModels, resolveThinking, writeHints } from "./discovery.ts";
 import { maxCompactThreshold } from "./home.ts";
 import { VibePool, type PoolOptions, type Stage } from "./pool.ts";
 import { fingerprint, textOf } from "./transcript.ts";
@@ -19,6 +19,8 @@ import {
 
 /** Deltas inside one block are coalesced for this long; the first delta of a block is sent at once. */
 const COALESCE_MS = 24;
+/** With stage notes on, a turn that shows nothing for this long gets a "still working" note. */
+const HEARTBEAT_MS = 15_000;
 
 export interface CoreOptions extends PoolOptions {
   /** Conversation key when the host passes no `sessionId`. */
@@ -26,8 +28,37 @@ export interface CoreOptions extends PoolOptions {
   /** Vibe agent mode to apply (`MISTRAL_VIBE_MODE`), if any. */
   mode?: string;
   onStage?: (stage: Stage, detail?: string) => void;
+  /**
+   * Show what happens inside Vibe as short thinking notes in the reply ("Vibe: searching tools"):
+   * its own steps, a refused Vibe tool, its compaction, a changed thinking level, and a note when a
+   * turn has shown nothing for 15 s. For hosts without a provider status line (Pi Roam). Thinking is
+   * not part of the transcript fingerprint, so notes never cause a replay.
+   */
+  stageNotes?: boolean;
+  /** Silence before a "still working" note (with `stageNotes`). Default 15 s. */
+  heartbeatMs?: number;
+  /** One-time notices for the user when `stageNotes` is off (the thinking level Vibe really uses). */
+  onNotice?: (message: string) => void;
   /** Persist last model/thinking/tools for the next start's prewarm. Default on. */
   persistHints?: boolean;
+}
+
+/** The note shown for a stage with a detail, or undefined for plain progress stages. */
+export function stageNote(stage: Stage, detail?: string): string | undefined {
+  const what = detail?.trim().replace(/\s+/g, " ").slice(0, 160);
+  if (!what) return undefined;
+  if (stage === "tool") return `Vibe: ${what}`;
+  if (stage === "blocked") return `Vibe: refused its own tool ${what} (only host tools run)`;
+  if (stage === "compacting") return `Vibe: ${what}`;
+  return undefined;
+}
+
+/** "Vibe uses low thinking" when the model lacks the requested level, else undefined. */
+export function thinkingNotice(model: Pick<ModelLike, "name" | "id" | "reasoning">, requested: ThinkingLevel | undefined, value: string | undefined): string | undefined {
+  if (!model.reasoning || !requested || value === undefined) return undefined;
+  const effective = hostLevel(value) ?? value;
+  if (effective === requested) return undefined;
+  return `Vibe: ${model.name || model.id} has no ${requested} thinking; using ${effective}.`;
 }
 
 export interface WarmInput {
@@ -83,6 +114,8 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
   });
   const mode = options.mode ?? (env.MISTRAL_VIBE_MODE?.trim() || undefined);
   let lastHints = "";
+  const noticed = new Set<string>();
+  const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
 
   // Pi and Roam call this when a session is disposed. Registered once per host module and pointed at
   // the live cores, so callbacks over closed pools do not pile up across /new, /resume and reloads.
@@ -119,10 +152,15 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
     let pending = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stage: Stage | undefined;
+    let lastNote = "";
+    let lastShown = Date.now();
+    let finished = false;
     const setStage = (next: Stage, detail?: string) => {
-      if (next === stage && next !== "tool") return;
+      if (next === stage && next !== "tool" && next !== "blocked") return;
       stage = next;
       options.onStage?.(next, detail);
+      const text = options.stageNotes ? stageNote(next, detail) : undefined;
+      if (text) note(text);
     };
 
     const flush = () => {
@@ -142,8 +180,22 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
       stream.push({ type: open.type === "text" ? "text_end" : "thinking_end", contentIndex: open.index, content: open.type === "text" ? block.text : block.thinking, partial: output });
       open = undefined;
     };
+    /** A short thinking line of our own, on a line of its own; repeats in a row are dropped. */
+    const note = (text: string) => {
+      if (finished || text === lastNote) return;
+      let lead = "";
+      if (open?.type === "thinking") {
+        const block = output.content[open.index] as { thinking?: string };
+        const sofar = `${block.thinking ?? ""}${pending}`;
+        if (sofar && !sofar.endsWith("\n")) lead = "\n";
+      }
+      append("thinking", `${lead}${text}\n`);
+      lastNote = text;
+    };
     const append = (type: "text" | "thinking", delta: string) => {
       if (!delta) return;
+      lastShown = Date.now();
+      lastNote = "";
       if (open?.type !== type) {
         close();
         output.content.push(type === "text" ? { type: "text", text: "" } : { type: "thinking", thinking: "" });
@@ -166,11 +218,29 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
       const oneShot = streamOptions.cacheRetention === "none";
       const key = streamOptions.sessionId ?? options.defaultKey?.() ?? "default";
       stream.push({ type: "start", partial: output });
+      const notice = thinkingNotice(model, streamOptions.reasoning, thinking);
+      if (notice && !noticed.has(`${key}\u0000${notice}`)) {
+        noticed.add(`${key}\u0000${notice}`);
+        if (options.stageNotes) note(notice);
+        else options.onNotice?.(notice.replace(/^Vibe: /, "Mistral Vibe: "));
+      }
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
+      if (options.stageNotes && heartbeatMs > 0) {
+        const started = Date.now();
+        heartbeat = setInterval(() => {
+          if (Date.now() - lastShown < heartbeatMs) return;
+          note(`Vibe: still working (${Math.round((Date.now() - started) / 1000)}s)`);
+        }, Math.max(50, Math.min(heartbeatMs, 1000)));
+        (heartbeat as { unref?: () => void }).unref?.();
+      }
       const result = await pool.turn({
         key, messages, model: model.id, thinking, mode, tools, systemPrompt: systemPromptOf(host, messages), signal: streamOptions.signal, oneShot,
         onText: (delta) => append("text", delta),
         onThinking: (delta) => append("thinking", delta),
         onStage: (next, detail) => setStage(next, detail),
+      }).finally(() => {
+        if (heartbeat) clearInterval(heartbeat);
+        finished = true;
       });
       close();
       output.usage = {
@@ -196,6 +266,7 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
     };
 
     run().catch((error: unknown) => {
+      finished = true;
       close();
       const aborted = isAbortError(error) || streamOptions.signal?.aborted === true;
       output.stopReason = aborted ? "aborted" : "error";

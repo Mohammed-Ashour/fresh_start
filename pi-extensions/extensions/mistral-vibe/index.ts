@@ -57,6 +57,8 @@ const STAGE_TEXT: Partial<Record<Stage, string>> = {
   thinking: "vibe · thinking",
   replying: "vibe · replying",
   tool: "vibe · tool",
+  blocked: "vibe · refused a Vibe tool",
+  compacting: "vibe · compacting",
 };
 
 export default function mistralVibe(pi: ExtensionAPI): void {
@@ -80,6 +82,9 @@ export default function mistralVibe(pi: ExtensionAPI): void {
       clientVersion: "mistral-vibe",
       defaultKey: () => sessionKey,
       onStage: status,
+      onNotice: (message) => {
+        if (ctxRef?.hasUI) { try { ctxRef.ui.notify(message, "info"); } catch { /* UI gone */ } }
+      },
       onWarning: (message) => {
         if (ctxRef?.hasUI) { try { ctxRef.ui.notify(message, "warning"); return; } catch { /* UI gone */ } }
         process.emitWarning(message, { code: "MISTRAL_VIBE_CONFIG" });
