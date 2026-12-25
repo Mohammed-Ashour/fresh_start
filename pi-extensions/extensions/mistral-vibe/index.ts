@@ -7,6 +7,9 @@
  * - Every Vibe action runs as a Pi tool call (bridge-only), and messages typed while Vibe works are
  *   delivered at its next step.
  *
+ * - Remembers each conversation's Vibe session in a small custom session entry, so a Pi restart,
+ *   /reload or /resume continues the same Vibe session (session/resume) instead of replaying.
+ *
  * The host-agnostic engine lives in ./core and is shared with the Pi Roam plugin in ./roam.
  */
 
@@ -14,11 +17,40 @@ import * as ai from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   BASE_URL, createVibeCore, discoverModels, findVibeAcp, knownModels, toHostModel,
-  type HostApi, type ModelLike, type Stage, type ThinkingLevel, type VibeCore,
+  type HostApi, type ModelLike, type ResumePoint, type Stage, type ThinkingLevel, type VibeCore,
 } from "./core/index.ts";
 
 export const PROVIDER_ID = "mistral-vibe";
 const STATUS_KEY = "mistral-vibe";
+/** Custom session entry holding a conversation's Vibe resume point. Not sent to any model. */
+export const RESUME_ENTRY = "mistral-vibe.session";
+
+interface ResumeEntryData extends ResumePoint { v: 1; piSession: string }
+
+interface EntryLike { type?: string; customType?: string; data?: unknown }
+
+function resumeData(entry: EntryLike): ResumeEntryData | undefined {
+  if (entry.type !== "custom" || entry.customType !== RESUME_ENTRY) return undefined;
+  const data = entry.data as Partial<ResumeEntryData> | undefined;
+  if (!data || data.v !== 1 || typeof data.sessionId !== "string" || typeof data.hash !== "string" || typeof data.count !== "number" || typeof data.piSession !== "string") return undefined;
+  return data as ResumeEntryData;
+}
+
+/**
+ * The resume point for this Pi session: the newest entry on the current branch, written by this
+ * same Pi session (a /fork gets a new id and replays: the original may still be using that Vibe
+ * session), and still the furthest point of its Vibe session anywhere in the file.
+ */
+export function findResumePoint(branch: readonly EntryLike[], all: readonly EntryLike[], piSession: string): ResumePoint | undefined {
+  let latest: ResumeEntryData | undefined;
+  for (let i = branch.length - 1; i >= 0 && !latest; i--) latest = resumeData(branch[i]!);
+  if (!latest || latest.piSession !== piSession) return undefined;
+  for (const entry of all) {
+    const other = resumeData(entry);
+    if (other && other.sessionId === latest.sessionId && other.count > latest.count) return undefined;
+  }
+  return { sessionId: latest.sessionId, count: latest.count, hash: latest.hash };
+}
 
 const STAGE_TEXT: Partial<Record<Stage, string>> = {
   starting: "vibe · starting",
@@ -32,6 +64,7 @@ export default function mistralVibe(pi: ExtensionAPI): void {
   let ctxRef: ExtensionContext | undefined;
   let sessionKey: string | undefined;
   let shownStage: string | undefined;
+  let lastSaved: string | undefined;
 
   const status = (stage: Stage) => {
     const text = STAGE_TEXT[stage];
@@ -47,6 +80,10 @@ export default function mistralVibe(pi: ExtensionAPI): void {
       clientVersion: "mistral-vibe",
       defaultKey: () => sessionKey,
       onStage: status,
+      onWarning: (message) => {
+        if (ctxRef?.hasUI) { try { ctxRef.ui.notify(message, "warning"); return; } catch { /* UI gone */ } }
+        process.emitWarning(message, { code: "MISTRAL_VIBE_CONFIG" });
+      },
     });
     return core;
   };
@@ -101,7 +138,30 @@ export default function mistralVibe(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
     ctxRef = ctx;
     sessionKey = ctx.sessionManager.getSessionId();
+    lastSaved = undefined;
+    const manager = ctx.sessionManager as unknown as { getBranch?: () => EntryLike[]; getEntries?: () => EntryLike[] };
+    if (typeof manager.getBranch === "function" && typeof manager.getEntries === "function") {
+      try {
+        const point = findResumePoint(manager.getBranch(), manager.getEntries(), sessionKey);
+        if (point) {
+          getCore().pool.seed(sessionKey, point);
+          lastSaved = `${point.sessionId}:${point.count}:${point.hash}`;
+        }
+      } catch { /* an unreadable session only costs a replay */ }
+    }
     prewarm(ctx, ctx.model as ModelLike | undefined);
+  });
+  // After each run, remember where the Vibe session stands (only when it moved).
+  pi.on("agent_end", () => {
+    if (!core || !sessionKey || typeof pi.appendEntry !== "function") return;
+    const point = core.pool.resumePoint(sessionKey);
+    if (!point) return;
+    const signature = `${point.sessionId}:${point.count}:${point.hash}`;
+    if (signature === lastSaved) return;
+    lastSaved = signature;
+    try {
+      pi.appendEntry<ResumeEntryData>(RESUME_ENTRY, { v: 1, piSession: sessionKey, ...point });
+    } catch { /* persistence is an optimisation */ }
   });
   pi.on("model_select", (event, ctx) => {
     prewarm(ctx, event.model as ModelLike);
