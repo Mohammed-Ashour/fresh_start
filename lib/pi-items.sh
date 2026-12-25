@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# lib/pi-items.sh - copy pi extensions, pi skills, and pi prompt templates from this repo, and install
-# the pinned pi package. One implementation serves all three copy kinds.
+# lib/pi-items.sh - the copy and package families of lib/kinds.tsv: copy pi extensions, skills, and prompt
+# templates from this repo, and install pinned pi packages. One implementation serves every copy kind.
 #
 # State: each target folder keeps .fresh-start-state with "name<TAB>hash" lines, where the hash covers
 # the file or folder as installed. A target that still matches its recorded hash is an unedited copy
@@ -44,11 +44,40 @@ skills_dir() {
     echo "${PI_SKILLS_DIR:-$HOME/.agents/skills}"
 }
 
+pi_extensions_dir() {
+    echo "$(pi_dir)/extensions"
+}
+
+pi_prompts_dir() {
+    echo "$(pi_dir)/prompts"
+}
+
+# pi_target_dir KIND: the folder a copy kind installs into, from the target column of lib/kinds.tsv.
 pi_target_dir() {
-    case "$1" in
-        pi-extension) echo "$(pi_dir)/extensions" ;;
-        pi-prompt) echo "$(pi_dir)/prompts" ;;
-        pi-skill) skills_dir ;;
+    local k
+    k="$(kind_index "$1")" || return 1
+    "${K_TARGET[k]}"
+}
+
+# pi_item_name INDEX: the installed file or folder name, and the item's key in .fresh-start-state. The
+# name column of lib/kinds.tsv picks the source path's last part or the catalog name.
+pi_item_name() {
+    local i=$1 k
+    k="$(kind_index "${C_KIND[i]}")" || return 1
+    if [[ "${K_NAME[k]}" == name ]]; then
+        printf '%s' "${C_NAME[i]}"
+    else
+        printf '%s' "${C_SOURCE[i]##*/}"
+    fi
+}
+
+# pi_notify INDEX: records what a change to the item asks for after the run (notify column of lib/kinds.tsv).
+pi_notify() {
+    local k
+    k="$(kind_index "${C_KIND[$1]}")" || return 0
+    case "${K_NOTIFY[k]}" in
+        # shellcheck disable=SC2034  # read by setup for the next-step hint
+        pi) PI_CHANGED=true ;;
     esac
 }
 
@@ -144,7 +173,7 @@ state_remove() {
 pi_record() {
     local i=$1 file name temporary hash
     file="$(pi_state_file "${C_KIND[i]}")"
-    name="$(basename "${C_SOURCE[i]}")"
+    name="$(pi_item_name "$i")"
     temporary="$file.$$.tmp"
     mkdir -p "$(dirname "$file")" || return 1
     hash="$(hash_item "$(pi_source_path "$i")")" || { rm -f "$temporary"; return 1; }
@@ -162,7 +191,7 @@ pi_record() {
 pi_state() {
     local i=$1 kind name target source_hash target_hash previous
     kind="${C_KIND[i]}"
-    name="$(basename "${C_SOURCE[i]}")"
+    name="$(pi_item_name "$i")"
     target="$(pi_target_dir "$kind")/$name"
     if [[ ! -e "$target" && ! -L "$target" ]]; then
         echo new
@@ -286,7 +315,7 @@ migrate_permission_gate() {
 # moved only when its folder is installed or is part of this run.
 migrate_file_to_folder() {
     local i=$1 name target_dir backup
-    name="$(basename "${C_SOURCE[i]}")"
+    name="$(pi_item_name "$i")"
     target_dir="$(pi_target_dir "${C_KIND[i]}")"
     [[ -d "$(pi_source_path "$i")" && -f "$target_dir/$name.ts" ]] || return 0
     [[ -d "$target_dir/$name" ]] || pi_planned "$i" || return 0
@@ -316,10 +345,11 @@ pi_migrations() {
 
 # pi_run INDEX ACTION: ACTION is install | update | overwrite | current | keep.
 pi_run() {
-    local i=$1 action=$2 kind name target_name target_dir target_path source_path detail verb dry_verb glyph
+    local i=$1 action=$2 kind name target_name target_dir target_path source_path detail verb dry_verb glyph k
     kind="${C_KIND[i]}"
+    k="$(kind_index "$kind")"
     name="${C_NAME[i]}"
-    target_name="$(basename "${C_SOURCE[i]}")"
+    target_name="$(pi_item_name "$i")"
     target_dir="$(pi_target_dir "$kind")"
     target_path="$target_dir/$target_name"
     source_path="$(pi_source_path "$i")"
@@ -338,7 +368,7 @@ pi_run() {
         return 0
     fi
     # Skills live in their own folder and create it. Extensions and prompts need the agent folder, or pi.
-    if [[ "$kind" != pi-skill ]] && ! pi_folder_ready; then
+    if [[ "${K_NEEDS[k]}" == pi-dir ]] && ! pi_folder_ready; then
         ui_row "✗" "$UI_RED" "$name" "no pi folder" "$(pi_dir) is missing; install pi first: ./setup install pi"
         RESULT_FAILED+=("$name")
         return 1
@@ -408,8 +438,7 @@ pi_run() {
             return 1
         fi
         rm -rf "$old_path"
-        # shellcheck disable=SC2034  # read by setup for the next-step hint
-        PI_CHANGED=true
+        pi_notify "$i"
     fi
     ui_row "$glyph" "$UI_GREEN" "$name" "$verb" "$detail"
     RESULT_CHANGED+=("$name")
@@ -433,8 +462,7 @@ pi_package_run() {
     if log="$(pi install "$source" 2>&1)"; then
         ui_row "✓" "$UI_GREEN" "$name" "installed" "$detail"
         RESULT_CHANGED+=("$name")
-        # shellcheck disable=SC2034  # read by setup for the next-step hint
-        PI_CHANGED=true
+        pi_notify "$i"
     else
         ui_row "✗" "$UI_RED" "$name" "pi install failed" "retry: pi install $source"
         printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2

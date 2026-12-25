@@ -102,35 +102,44 @@ cask_present() {
     command -v brew >/dev/null 2>&1 && brew list --cask "${C_SOURCE[$1]}" >/dev/null 2>&1
 }
 
-# system_installed INDEX: 0 when the item is already set up.
+# system_installed INDEX: 0 when the item is already set up. Each machine kind in lib/kinds.tsv has a
+# kind_<kind>_installed INDEX and a kind_<kind>_install INDEX function (dashes become underscores).
 system_installed() {
-    local i=$1 name="${C_NAME[$1]}"
-    case "${C_KIND[i]}" in
-        formula) formula_present "${C_PROBE[i]}" ;;
-        cask) cask_present "$i" ;;
-        config) [[ -f "$(expand_home "${C_PROBE[i]}")" ]] ;;
-        special-function) "special_${name//-/_}_installed" "$i" ;;
-        *) return 1 ;;
-    esac
+    local kind="${C_KIND[$1]}"
+    "kind_${kind//-/_}_installed" "$1"
 }
 
 # system_install INDEX: performs the install. Returns non-zero on failure.
 system_install() {
-    local i=$1 name="${C_NAME[$1]}"
-    case "${C_KIND[i]}" in
-        formula)
-            ensure_brew || return 1
-            brew_refresh_once
-            run_cmd brew install "${C_SOURCE[i]}"
-            ;;
-        cask)
-            ensure_brew || return 1
-            brew_refresh_once
-            run_cmd brew install --cask "${C_SOURCE[i]}"
-            ;;
-        config) copy_config "$i" ;;
-        special-function) "special_${name//-/_}_install" "$i" ;;
-    esac
+    local kind="${C_KIND[$1]}"
+    "kind_${kind//-/_}_install" "$1"
+}
+
+kind_formula_installed() { formula_present "${C_PROBE[$1]}"; }
+kind_formula_install() {
+    ensure_brew || return 1
+    brew_refresh_once
+    run_cmd brew install "${C_SOURCE[$1]}"
+}
+
+kind_cask_installed() { cask_present "$1"; }
+kind_cask_install() {
+    ensure_brew || return 1
+    brew_refresh_once
+    run_cmd brew install --cask "${C_SOURCE[$1]}"
+}
+
+kind_config_installed() { [[ -f "$(expand_home "${C_PROBE[$1]}")" ]]; }
+kind_config_install() { copy_config "$1"; }
+
+# A special-function item has its own special_<name>_installed and special_<name>_install functions below.
+kind_special_function_installed() {
+    local name="${C_NAME[$1]}"
+    "special_${name//-/_}_installed" "$1"
+}
+kind_special_function_install() {
+    local name="${C_NAME[$1]}"
+    "special_${name//-/_}_install" "$1"
 }
 
 copy_config() {
