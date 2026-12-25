@@ -1,0 +1,5 @@
+# Fixture catalog for scripts/check-installer-real-run.sh and check-installer-dry-run.sh. The checks copy
+# ./setup and lib/ into a temporary repository, put this file at lib/catalog.tsv, and copy scripts/fixtures
+# along, so the source paths below resolve there. Nothing here is installed by the real catalog.
+# name	category	kind	probe	source	requires	description
+fixture-ext	pi-extensions	pi-extension	-	scripts/fixtures/installer/fixture-ext	-	Fixture extension
