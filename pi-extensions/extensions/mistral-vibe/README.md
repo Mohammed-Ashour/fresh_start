@@ -61,7 +61,19 @@ ROAM="/Applications/Pi Roam.app/Contents/Resources/runtime"
 
 Installing from a copy keeps anything Roam adds to the source folder out of this repository. To update later, rsync again and run `pi-roam plugin update ~/.local/share/pi-roam-sources/mistral-vibe`.
 
-If pi-vibe-acp (Pi) or `local.mistral-vibe-models` (Roam) is installed, both providers show up side by side. Remove the old one once you are happy with this one.
+This plugin replaces pi-vibe-acp (Pi, provider `vibe`) and the `local.mistral-vibe-models` Roam plugin. When `./setup` installs `mistral-vibe`, it removes pi-vibe-acp with `pi remove`; when it installs `mistral-vibe-roam`, it removes the `mistral-vibe-models` plugin source from each running Pi with `pi-roam plugin remove`. It leaves that source's folder on disk and prints its path and size, so you can delete it yourself.
+
+Not using `./setup`? Remove the old ones by hand, or both providers show up side by side:
+
+```bash
+pi list                                    # find the pi-vibe-acp source
+pi remove git:github.com/huaxel/pi-vibe-acp   # or npm:@juanbenjumea/pi-vibe-acp, with its @ref if listed
+# Pi Roam ($ROAM as above):
+"$ROAM/node/bin/node" "$ROAM/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js" plugin sources
+"$ROAM/node/bin/node" "$ROAM/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js" \
+  plugin remove dir:$HOME/.local/share/pi-roam-sources/mistral-vibe-models
+rm -rf ~/.local/share/pi-roam-sources/mistral-vibe-models   # optional: the old source folder
+```
 
 ## Settings
 
