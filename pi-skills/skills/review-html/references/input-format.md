@@ -63,7 +63,7 @@ The default renderer intentionally handles code excerpts, text, and sequence gra
 
 ## PR health summary
 
-The renderer computes the PR health section from the findings you supply; it takes no input fields. It counts findings by severity palette (including an `Other labels` bucket for unrecognized severity text), classification (required, optional, other), distinct excerpt paths, findings without proposed code, and diagrams. A stacked severity bar uses the reading theme's severity colors. With zero findings, the section says nothing can be summarized and repeats the safety disclaimer. Do not try to encode health judgments in the JSON; if the upstream review has an overall verdict, put it in `limitations` or a finding.
+The renderer computes the PR health section from the findings you supply; it takes no input fields. It counts findings by severity palette (including an `Other labels` bucket for unrecognized severity text), classification (exact matches for required or optional labels, other for unrecognized labels), distinct excerpt paths, findings without proposed code, and diagrams. A stacked severity bar uses the reading theme's severity colors. With zero findings, the section says nothing can be summarized and repeats the safety disclaimer. Do not try to encode health judgments in the JSON; if the upstream review has an overall verdict, put it in `limitations` or a finding.
 
 ## Copy and severity presentation
 

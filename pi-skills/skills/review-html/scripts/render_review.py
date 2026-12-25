@@ -160,9 +160,9 @@ def severity_bucket(finding):
 
 def classification_bucket(value):
     lowered = value.strip().lower()
-    if 'required' in lowered or 'blocker' in lowered:
+    if lowered in {'required', 'required fix', 'required change', 'blocker'}:
         return 'Required'
-    if 'optional' in lowered or 'suggestion' in lowered or 'nit' in lowered:
+    if lowered in {'optional', 'optional fix', 'optional clarification', 'optional simplification', 'suggestion', 'nit'}:
         return 'Optional'
     return 'Other'
 
@@ -185,7 +185,7 @@ def health_html(findings):
              f'{missing} without proposed code',
              f'{diagrams} supporting diagram' + ('' if diagrams == 1 else 's')]
     stats_html = ''.join('<li>' + esc(stat) + '</li>' for stat in stats)
-    note = ('<p class="health-note">Computed only from the findings supplied above. '
+    note = ('<p class="health-note">Computed only from the findings supplied for this review. '
             'It summarizes their counts and does not assess anything the review did not cover.</p>')
     if total == 0:
         return ('<section class="pr-health" aria-labelledby="pr-health-title">'
@@ -514,7 +514,7 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size
 figure { margin: 1.2rem 0; border-top: 1px solid var(--border); }
 svg { display: block; width: 100%; max-width: 310px; margin: auto; } svg rect { fill: var(--code); stroke: var(--border); }
 svg text { fill: var(--text); font-family: "Avenir Next", "Segoe UI", sans-serif; font-size: 13px; font-weight: 600; }
-svg .gstep-0 rect { fill: var(--graph-0); stroke: var(--graph-0); } svg .gstep-0 text { fill: var(--graph-0-text); } svg .gstep-1 rect { fill: var(--graph-1); stroke: var(--graph-1); } svg .gstep-1 text { fill: var(--graph-1-text); } svg .gstep-2 rect { fill: var(--graph-2); stroke: var(--graph-2); } svg .gstep-2 text { fill: var(--graph-2-text); } svg .gstep-3 rect { fill: var(--graph-3); stroke: var(--graph-3); } svg .gstep-3 text { fill: var(--graph-3-text); } svg .gstep-4 rect { fill: var(--graph-4); stroke: var(--graph-4); } svg .gstep-4 text { fill: var(--graph-4-text); } 
+svg .gstep-0 rect { fill: var(--graph-0); stroke: var(--graph-0); } svg .gstep-0 text { fill: var(--graph-0-text); } svg .gstep-1 rect { fill: var(--graph-1); stroke: var(--graph-1); } svg .gstep-1 text { fill: var(--graph-1-text); } svg .gstep-2 rect { fill: var(--graph-2); stroke: var(--graph-2); } svg .gstep-2 text { fill: var(--graph-2-text); } svg .gstep-3 rect { fill: var(--graph-3); stroke: var(--graph-3); } svg .gstep-3 text { fill: var(--graph-3-text); } svg .gstep-4 rect { fill: var(--graph-4); stroke: var(--graph-4); } svg .gstep-4 text { fill: var(--graph-4-text); }
 svg path { stroke: var(--muted); fill: none; stroke-width: 1.5; }
 .status { border-left: 2px solid var(--border); padding-left: .7rem; }
 button { font: inherit; font-size: .8rem; cursor: pointer; color: var(--button-text); background: var(--accent); border: 1px solid var(--accent); border-radius: 5px; padding: .5rem .75rem; min-height: 40px; white-space: normal; }

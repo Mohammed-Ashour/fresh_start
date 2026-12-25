@@ -72,7 +72,7 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 | `cli-tools` | bat, eza, ripgrep, zellij |
 | `pi-extensions` | ask-questions, latest-model, context-usage, exit-command, permission-gate, share-local, codex-accounts, diff-review, diff-review-web, mini-agents, pi-web-access, mistral-vibe |
 | `pi-roam-plugins` | mistral-vibe-roam |
-| `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, mo-presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-description, pr-review-guide, pr-splitter, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-core, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
+| `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, mo-presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-description, pr-review-guide, pr-splitter, review-html, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-core, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
 
 ## Pi Roam plugins
 
@@ -126,6 +126,7 @@ Existing `~/.p10k.zsh` files are preserved. Installing the item sets the `ZSH_TH
 | `pr-description` | Verification-based PR descriptions with risk-scaled evidence and GitHub-hosted visuals |
 | `pr-review-guide` | Reviewer guide for long or hard-to-review PRs |
 | `pr-splitter` | Split oversized PRs into smaller scoped PRs |
+| `review-html` | Offline HTML review with linked code, comments, diagrams, and suggested changes |
 | `review-story` | Concise narrative walkthrough of PR changes |
 | `science-pr-review` | Stage 0-5 science-model lifecycle gate; used by skipper-review on science PRs |
 | `security-best-practices` | Language/framework security best-practice reviews |
