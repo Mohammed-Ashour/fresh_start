@@ -6,6 +6,8 @@ zsh	core	formula	zsh	zsh	homebrew	Zsh shell
 zsh-default-shell	core	special-function	-	-	-	Make Zsh your default login shell
 oh-my-zsh	core	special-function	-	-	-	Oh My Zsh framework in ~/.oh-my-zsh
 git	core	formula	git	git	homebrew	Git
+node	core	formula	node	node	homebrew	Node.js and npm (any node on PATH counts, such as nvm's)
+pi	core	special-function	-	npm:@earendil-works/pi-coding-agent@1.11.0	node	Pi coding agent CLI (npm global, pinned)
 powerlevel10k	core	special-function	-	configs/zsh/p10k.zsh	oh-my-zsh	Powerlevel10k theme with a minimal ~/.p10k.zsh
 lazygit	dev-tools	formula	lazygit	lazygit	homebrew	Terminal UI for Git
 fzf	dev-tools	special-function	-	-	homebrew	Fuzzy finder with its shell key bindings
@@ -29,19 +31,19 @@ bat	cli-tools	formula	bat	bat	homebrew	cat with syntax highlighting
 eza	cli-tools	formula	eza	eza	homebrew	Modern ls replacement
 ripgrep	cli-tools	formula	rg	ripgrep	homebrew	Fast recursive search (rg)
 zellij	cli-tools	formula	zellij	zellij	homebrew	Terminal workspace and multiplexer
-ask-questions	pi-extensions	pi-extension	-	pi-extensions/extensions/ask-questions.ts	-	Multi-question picker tool
-latest-model	pi-extensions	pi-extension	-	pi-extensions/extensions/latest-model	-	Keeps your model on the newest version of its family
-context-usage	pi-extensions	pi-extension	-	pi-extensions/extensions/context-usage	-	Context bar in the footer and a detailed /context view
-diff-review	pi-extensions	pi-extension	-	pi-extensions/extensions/diff-review	-	/diff-review: review a git diff in the TUI
-diff-review-web	pi-extensions	pi-extension	-	pi-extensions/extensions/diff-review-web	-	/diff-review-web: review a git diff in the browser
-exit-command	pi-extensions	pi-extension	-	pi-extensions/extensions/exit-command.ts	-	/exit as an alias for /quit
-pi-web-access	pi-extensions	pi-package	-	npm:pi-web-access@0.48.0	-	Web search and fetch for pi (npm package, pinned)
-mini-agents	pi-extensions	pi-extension	-	pi-extensions/extensions/mini-agents	pi-web-access	/mini-agents and model-managed named background agents
-permission-gate	pi-extensions	pi-extension	-	pi-extensions/extensions/permission-gate	-	Safe mode: blocks catastrophic commands, asks only for risky ones
-share-local	pi-extensions	pi-extension	-	pi-extensions/extensions/share-local.ts	-	/share-local: export the session to HTML
-codex-accounts	pi-extensions	pi-extension	-	pi-extensions/extensions/codex-accounts	-	Multi-account ChatGPT/Codex sign-in, rotation, and usage
-commit-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/commit.md	-	/commit: Conventional Commits for the current changes
-pr-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/pr.md	-	/pr: push the branch and open a pull request
+ask-questions	pi-extensions	pi-extension	-	pi-extensions/extensions/ask-questions.ts	pi	Multi-question picker tool
+latest-model	pi-extensions	pi-extension	-	pi-extensions/extensions/latest-model	pi	Keeps your model on the newest version of its family
+context-usage	pi-extensions	pi-extension	-	pi-extensions/extensions/context-usage	pi	Context bar in the footer and a detailed /context view
+diff-review	pi-extensions	pi-extension	-	pi-extensions/extensions/diff-review	pi	/diff-review: review a git diff in the TUI
+diff-review-web	pi-extensions	pi-extension	-	pi-extensions/extensions/diff-review-web	pi	/diff-review-web: review a git diff in the browser
+exit-command	pi-extensions	pi-extension	-	pi-extensions/extensions/exit-command.ts	pi	/exit as an alias for /quit
+pi-web-access	pi-extensions	pi-package	-	npm:pi-web-access@0.48.0	pi	Web search and fetch for pi (npm package, pinned)
+mini-agents	pi-extensions	pi-extension	-	pi-extensions/extensions/mini-agents	pi-web-access pi	/mini-agents and model-managed named background agents
+permission-gate	pi-extensions	pi-extension	-	pi-extensions/extensions/permission-gate	pi	Safe mode: blocks catastrophic commands, asks only for risky ones
+share-local	pi-extensions	pi-extension	-	pi-extensions/extensions/share-local.ts	pi	/share-local: export the session to HTML
+codex-accounts	pi-extensions	pi-extension	-	pi-extensions/extensions/codex-accounts	pi	Multi-account ChatGPT/Codex sign-in, rotation, and usage
+commit-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/commit.md	pi	/commit: Conventional Commits for the current changes
+pr-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/pr.md	pi	/pr: push the branch and open a pull request
 agdr-decide	pi-skills	pi-skill	-	pi-skills/skills/agdr-decide	-	-
 agdr-visualize	pi-skills	pi-skill	-	pi-skills/skills/agdr-visualize	-	-
 architecture-context	pi-skills	pi-skill	-	pi-skills/skills/architecture-context	-	-

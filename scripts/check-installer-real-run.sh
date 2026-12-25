@@ -71,6 +71,30 @@ case "$1" in
 esac
 exit 97
 SHIM
+# npm shim: a global install of the pi package puts a pi shim in $SHIM_STATE/npm-global/bin; a local
+# ci or install logs its folder and creates node_modules there (or fails when NPM_MODE=fail).
+cat > "$SHIMS/npm" <<'SHIM'
+#!/bin/bash
+echo "npm $* (in ${PWD##*/})" >> "$SHIM_LOG"
+if [[ "$1" == install && "$2" == -g ]]; then
+    mkdir -p "$SHIM_STATE/npm-global/bin"
+    cp "$SHIM_DIR/pi" "$SHIM_STATE/npm-global/bin/pi"
+    exit 0
+fi
+case "$1" in
+    ci|install)
+        [[ "${NPM_MODE:-ok}" != fail ]] || { echo "npm ERR! simulated failure" >&2; exit 1; }
+        mkdir -p node_modules/fixture-dep && echo "module.exports = 1;" > node_modules/fixture-dep/index.js
+        exit 0
+        ;;
+esac
+exit 97
+SHIM
+cat > "$SHIMS/node" <<'SHIM'
+#!/bin/bash
+echo "node $*" >> "$SHIM_LOG"
+exit 97
+SHIM
 cat > "$SHIMS/gh" <<'SHIM'
 #!/bin/bash
 echo "gh $*" >> "$SHIM_LOG"
@@ -109,7 +133,7 @@ export HOME="$HOME_DIR"
 export PI_CODING_AGENT_DIR="$PI_DIR"
 export PI_SKILLS_DIR="$SKILLS_DIR"
 export HOMEBREW_PREFIX="$BREW_PREFIX"
-export SHIM_LOG="$LOG" SHIM_STATE="$STATE"
+export SHIM_LOG="$LOG" SHIM_STATE="$STATE" SHIM_DIR="$SHIMS"
 export PATH="$SHIMS:/usr/bin:/bin:/usr/sbin:/sbin"
 unset ZSH_CUSTOM
 
@@ -185,6 +209,18 @@ OUT="$WORK/out-probes.txt"
 PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/setup" list core > "$OUT" 2>&1 || { echo "FAIL: list core exited non-zero" >&2; cat "$OUT" >&2; exit 1; }
 expect_row zsh "not installed" "macOS /bin/zsh does not count as the zsh formula"
 expect_row git "not installed" "the /usr/bin/git stub does not count as the git formula"
+
+# 1c. The pi CLI installs as an npm global when it is missing; node is already there (a shim here).
+NOPI="$WORK/shims-without-pi"
+mkdir -p "$NOPI"
+for shim in "$SHIMS"/*; do [[ "${shim##*/}" == pi ]] || /bin/cp "$shim" "$NOPI/"; done
+OUT="$WORK/out-pi.txt"
+PATH="$NOPI:$STATE/npm-global/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/setup" install pi > "$OUT" 2>&1 \
+    || { echo "FAIL: install pi exited non-zero" >&2; cat "$OUT" >&2; exit 1; }
+expect_log "npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@1.11.0" "pi installs from its pinned npm spec"
+[[ -x "$STATE/npm-global/bin/pi" ]] || { echo "FAIL: pi was not installed" >&2; exit 1; }
+if grep -q "homebrew" "$OUT"; then echo "FAIL: node on PATH should not pull in Homebrew" >&2; cat "$OUT" >&2; exit 1; fi
+echo "ok: an installed node does not bring Homebrew along"
 
 # 2. Oh My Zsh and Powerlevel10k from downloaded scripts; a config file without a trailing newline.
 printf 'font-size = 14' > "$HOME_DIR/ghostty-config.tmp"
@@ -266,7 +302,7 @@ expect_row fixture-ext "up to date" "junk in the repository does not change the 
 SETUP="$ROOT/setup"
 
 # 7. Nothing was run that can change the machine outside the temporary folders.
-unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp )' "$LOG" || true)"
+unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp |npm install -g )' "$LOG" || true)"
 [[ -z "$unexpected" ]] || { echo "FAIL: unexpected commands ran:" >&2; echo "$unexpected" >&2; exit 1; }
 echo "ok: only the expected shims were called"
 

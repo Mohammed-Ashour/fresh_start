@@ -60,7 +60,8 @@ for (const item of items) {
         fail(`special-function ${item.name} has no special_${fn}_${suffix} in lib/system-items.sh`);
       }
     }
-    if (item.source && !exists(item.source)) fail(`special-function ${item.name} points at missing ${item.source}`);
+    // The source is a repository file, or an npm spec for an npm global (the pi item).
+    if (item.source && !item.source.startsWith("npm:") && !exists(item.source)) fail(`special-function ${item.name} points at missing ${item.source}`);
   }
   if (["pi-extension", "pi-skill", "pi-prompt"].includes(item.kind) && !exists(item.source)) {
     fail(`${item.kind} ${item.name} points at missing ${item.source}`);

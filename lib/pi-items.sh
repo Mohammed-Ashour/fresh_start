@@ -208,6 +208,18 @@ pi_planned() {
     return 1
 }
 
+# pi_cli_ready: 0 when pi is on PATH, or in a dry run when this run would install it first.
+pi_cli_ready() {
+    local index
+    command -v pi >/dev/null 2>&1 && return 0
+    [[ "$DRY_RUN" == true ]] && index="$(catalog_index pi)" && pi_planned "$index"
+}
+
+# pi_folder_ready: 0 when the pi agent folder exists, or pi is (or would be) installed to use a new one.
+pi_folder_ready() {
+    [[ -d "$(pi_dir)" ]] || pi_cli_ready
+}
+
 # Replaced extensions. An old copy would keep loading next to its replacement.
 retire_extensions() {
     local name path
@@ -325,9 +337,9 @@ pi_run() {
         RESULT_KEPT+=("$name")
         return 0
     fi
-    # Skills live in their own folder and create it. Extensions and prompts need the agent folder.
-    if [[ "$kind" != pi-skill && ! -d "$(pi_dir)" ]]; then
-        ui_row "✗" "$UI_RED" "$name" "no pi folder" "$(pi_dir) is missing; install pi first (https://pi.dev)"
+    # Skills live in their own folder and create it. Extensions and prompts need the agent folder, or pi.
+    if [[ "$kind" != pi-skill ]] && ! pi_folder_ready; then
+        ui_row "✗" "$UI_RED" "$name" "no pi folder" "$(pi_dir) is missing; install pi first: ./setup install pi"
         RESULT_FAILED+=("$name")
         return 1
     fi
@@ -408,7 +420,7 @@ pi_run() {
 pi_package_run() {
     local i=$1 name="${C_NAME[$1]}" source="${C_SOURCE[$1]}" detail log
     detail="$(catalog_description "$i")"
-    if ! command -v pi >/dev/null 2>&1; then
+    if ! pi_cli_ready; then
         ui_row "!" "$UI_YELLOW" "$name" "skipped" "pi is not on PATH; then run: pi install $source"
         RESULT_SKIPPED+=("$name")
         return 0

@@ -44,10 +44,12 @@ export PI_CODING_AGENT_DIR="$PI_DIR"
 export PI_SKILLS_DIR="$SKILLS_DIR"
 export PATH="$SHIMS:$PATH"
 
-# expect_ok LABEL ARGS...: the command must exit 0, and a dry run must say so.
+LAST_OUT=""
+# expect_ok LABEL ARGS...: the command must exit 0, and a dry run must say so. Keeps the output in LAST_OUT.
 expect_ok() {
     local label="$1"; shift
     local output="$WORK/out-$RANDOM.txt"
+    LAST_OUT="$output"
     if ! "$ROOT/setup" "$@" > "$output" 2>&1; then
         echo "FAIL: ./setup $* exited non-zero" >&2
         cat "$output" >&2
@@ -91,6 +93,34 @@ items="$(awk -F '\t' '!/^#/ && NF > 0 { print $1 }' "$ROOT/lib/catalog.tsv")"
 for item in $items; do
     expect_ok "install $item" install "$item" --dry-run
 done
+
+# expect_text TEXT: the last expect_ok output contains TEXT.
+expect_text() {
+    if ! grep -Fq -- "$1" "$LAST_OUT"; then
+        echo "FAIL: \"$1\" is missing from the output" >&2
+        cat "$LAST_OUT" >&2
+        exit 1
+    fi
+    echo "ok: output has \"$1\""
+}
+
+# A machine without pi or node: the pi item says how it would install, and an extension with no agent
+# folder would install after it instead of failing. PATH holds every shim except pi.
+NOPI="$WORK/shims-without-pi"
+NO_AGENT="$WORK/no-pi-agent"
+mkdir -p "$NOPI"
+for shim in "$SHIMS"/*; do [[ "${shim##*/}" == pi ]] || cp "$shim" "$NOPI/"; done
+PATH="$NOPI:/usr/bin:/bin:/usr/sbin:/sbin" expect_ok "install pi without pi or node" install pi --dry-run
+expect_text "Would run: npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@1.11.0"
+expect_text "Would run: brew install node"
+PATH="$NOPI:/usr/bin:/bin:/usr/sbin:/sbin" PI_CODING_AGENT_DIR="$NO_AGENT" \
+    expect_ok "install an extension without pi or its folder" install latest-model --dry-run
+expect_text "would install"
+if grep -q "no pi folder" "$LAST_OUT"; then
+    echo "FAIL: the extension dry run reports no pi folder although pi would be installed first" >&2
+    exit 1
+fi
+[[ ! -e "$NO_AGENT" ]] || { echo "FAIL: dry run created the pi agent folder" >&2; exit 1; }
 
 expect_fail 2 install not-a-real-item --dry-run
 expect_fail 2 --dry-run

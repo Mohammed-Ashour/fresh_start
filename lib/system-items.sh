@@ -255,6 +255,25 @@ special_fzf_install() {
     run_cmd "$(get_homebrew_prefix)/opt/fzf/install" --all --no-bash --no-fish
 }
 
+# The pi CLI is an npm global package. Its pinned spec is the catalog source, such as
+# npm:@earendil-works/pi-coding-agent@1.11.0. npm comes with the node item.
+special_pi_installed() {
+    command -v pi >/dev/null 2>&1
+}
+
+special_pi_install() {
+    local i=$1 package="${C_SOURCE[$1]#npm:}"
+    if [[ "$DRY_RUN" != true ]] && ! command -v npm >/dev/null 2>&1; then
+        ui_warn "npm is missing. Install node first: ./setup install node"
+        return 1
+    fi
+    run_cmd npm install -g --no-audit --no-fund "$package" || return 1
+    if [[ "$DRY_RUN" != true ]] && ! command -v pi >/dev/null 2>&1; then
+        ui_warn "pi is not on PATH after npm install -g; add npm's global bin folder (npm prefix -g) to PATH"
+        return 1
+    fi
+}
+
 GHOSTTY_KEYBINDS=(
     'keybind = "ctrl+shift+r=reload_config"'
     'keybind = "ctrl+shift+t=reset"'
