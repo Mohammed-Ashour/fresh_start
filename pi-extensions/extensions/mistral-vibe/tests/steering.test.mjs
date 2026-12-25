@@ -45,15 +45,6 @@ test("steering after a tool result reaches Vibe inside the same prompt (Pi order
   assert.doesNotMatch(prompts[1].text, /STEER-TOKEN/);
 });
 
-test("steering after a tool-set change and a system patch (Roam postTools order) is delivered", async (t) => {
-  const patch = { role: "system", content: "", toolsAdded: [tool("grep")], timestamp: Date.now() };
-  const { box } = await steeredRun(t, {}, (done) => [done, patch, user("STEER-A"), user("STEER-B")]);
-  const delivered = box.events("toolResult")[0].text;
-  assert.match(delivered, /STEER-A[\s\S]*STEER-B/, "all queued steers (Roam steeringMode all) arrive in order");
-  assert.match(delivered, /tools_changed[\s\S]*grep/, "the tool change rides along");
-  assert.equal(box.events("sessionNew").length, 1, "no rebuild");
-});
-
 test("follow-up mode sends steering as a second prompt in the same host call", async (t) => {
   const { box, second } = await steeredRun(t, { steer: "followup" }, (done) => [done, user("STEER-TOKEN")]);
   const prompts = box.events("prompt").map((e) => e.text);

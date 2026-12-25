@@ -32,7 +32,8 @@ function privateTmp(t, box) {
 
 test("A: a sections-only system patch reaches Vibe with the next prompt", async (t) => {
   const box = sandbox(t);
-  const vibe = makeCore(t, box);
+  // No spare: its own session/new could land before the count below.
+  const vibe = makeCore(t, box, { spare: false });
   const m = model();
   const a = user("hello");
   const first = await call(vibe, m, [sys, a]);
