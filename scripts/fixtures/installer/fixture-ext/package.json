@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "fixture-dep": "1.0.0"
+    "fixture-dep": "file:vendor/fixture-dep"
   },
   "devDependencies": {
-    "fixture-dev-only": "1.0.0"
+    "fixture-dev-only": "file:vendor/fixture-dev-only"
   }
 }

@@ -5,7 +5,7 @@
 # Runs the help, list, and dry-run commands for every category and every catalog item, in temporary
 # HOME, Pi agent, and skills folders. Commands that could change the machine (brew, curl, sudo, chsh,
 # git, pi, npm, pi-roam, ...) are shimmed: they log and fail, so an accidental call fails this check. Only
-# the read-only probes `brew list --cask`, `gh auth status`, `pi list` and `pi-roam status` may run.
+# the read-only probes `brew list --cask`, `gh auth status`, `pi list` and `pi-roam list --json` may run.
 # Afterwards the temporary folders must still be empty. Fixture items (npm dependencies, a git: package, a
 # Pi Roam plugin) run from a sandbox copy of setup and lib/ with scripts/fixtures/installer/catalog.tsv.
 #
@@ -36,18 +36,20 @@ if [[ "$name" == brew && "\$1" == list ]]; then exit 1; fi
 if [[ "$name" == gh && "\$1" == auth && "\$2" == status ]]; then exit 1; fi
 # pi list is read-only: it prints the configured packages, and none are configured here.
 if [[ "$name" == pi && "\$1" == list ]]; then exit 0; fi
-# pi-roam status is read-only; this Pi Roam is running.
-if [[ "$name" == pi-roam && "\$1" == status ]]; then echo "running"; exit 0; fi
+# pi-roam list is read-only; one Pi, running.
+if [[ "$name" == pi-roam && "\$1 \$2" == "list --json" ]]; then echo '{"v":1,"pis":[{"name":"default","state":"running"}]}'; exit 0; fi
 exit 97
 SHIM
     chmod +x "$SHIMS/$name"
 done
+# The pi-roam shim is used through PI_ROAM_BIN only; off PATH, a run without it finds no Pi Roam.
+mv "$SHIMS/pi-roam" "$SHIMS/fake-pi-roam"
 
 export HOME="$HOME_DIR"
 export PI_CODING_AGENT_DIR="$PI_DIR"
 export PI_SKILLS_DIR="$SKILLS_DIR"
 export PI_ROAM_PLUGINS_DIR="$ROAM_DIR"
-export PI_ROAM_BIN="$SHIMS/pi-roam"
+export PI_ROAM_BIN="$SHIMS/fake-pi-roam"
 export PI_ROAM_APP="$WORK/no-such-app"
 export HOMEBREW_PREFIX="$WORK/brew-absent"
 # The shims and the system folders only: no /opt/homebrew/bin, no nvm, so no real brew, npm, node or pi.
@@ -153,14 +155,16 @@ ROOT_SAVED="$ROOT"
 ROOT="$REPO"
 expect_ok "fixture list" list
 expect_ok "fixture extension with npm dependencies" install fixture-ext --dry-run
-expect_text "Would run: npm ci --omit=dev --no-audit --no-fund (in the new copy of $PI_DIR/extensions/fixture-ext)"
+expect_text "Would run: npm ci --omit=dev --no-audit --no-fund --ignore-scripts (in the new copy of $PI_DIR/extensions/fixture-ext)"
 expect_ok "fixture git: pi package" install fixture-git-pkg --dry-run
 expect_text "would install"
 expect_ok "fixture Pi Roam plugin" install roam-fixture --dry-run
 expect_text "would install"
 expect_text "would apply"
-PI_ROAM_BIN="$WORK/no-pi-roam" expect_ok "fixture Pi Roam plugin without Pi Roam" install roam-fixture --dry-run
+PI_ROAM_BIN="" expect_ok "fixture Pi Roam plugin without Pi Roam" install roam-fixture --dry-run
 expect_text "Pi Roam is not installed"
+PI_ROAM_BIN="$WORK/no-pi-roam" expect_ok "fixture Pi Roam plugin with a bad PI_ROAM_BIN" install roam-fixture --dry-run
+expect_text "is not an executable file"
 expect_ok "every fixture item" install all --dry-run
 ROOT="$ROOT_SAVED"
 [[ "$(cd "$REPO" && find . | LC_ALL=C sort)" == "$repo_before" ]] || { echo "FAIL: a fixture dry run changed the sandbox repository" >&2; exit 1; }
@@ -170,7 +174,7 @@ expect_fail 2 install not-a-real-item --dry-run
 expect_fail 2 --dry-run
 expect_fail 2 list not-a-category
 
-unexpected="$(grep -vE '^(brew list --cask |gh auth status|pi list$|pi-roam status$)' "$LOG" || true)"
+unexpected="$(grep -vE '^(brew list --cask |gh auth status|pi list$|pi-roam list --json$)' "$LOG" || true)"
 if [[ -n "$unexpected" ]]; then
     echo "FAIL: dry run called commands that can change the machine:" >&2
     echo "$unexpected" >&2

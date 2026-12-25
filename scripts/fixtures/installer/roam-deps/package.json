@@ -1,0 +1,7 @@
+{
+  "name": "roam-deps",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "fixture-dep": "1.0.0" }
+}
