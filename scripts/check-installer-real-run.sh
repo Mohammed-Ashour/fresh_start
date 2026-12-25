@@ -96,6 +96,15 @@ exec /bin/cp "$@"
 SHIM
 chmod +x "$SHIMS"/*
 
+# A sandbox repository for the fixture items: this checkout's setup and lib/, with the fixture catalog.
+# The fixture checks add junk files to it, never to this checkout.
+REPO="$WORK/repo"
+mkdir -p "$REPO/scripts"
+/bin/cp -R "$ROOT/setup" "$ROOT/lib" "$REPO/"
+/bin/cp -R "$ROOT/scripts/fixtures" "$REPO/scripts/"
+/bin/cp "$REPO/scripts/fixtures/installer/catalog.tsv" "$REPO/lib/catalog.tsv"
+FIXTURES="$REPO/scripts/fixtures/installer"
+
 export HOME="$HOME_DIR"
 export PI_CODING_AGENT_DIR="$PI_DIR"
 export PI_SKILLS_DIR="$SKILLS_DIR"
@@ -107,12 +116,13 @@ unset ZSH_CUSTOM
 [[ -z "$(command -v brew || true)" ]] || { echo "FAIL: brew is on the test PATH" >&2; exit 1; }
 
 OUT=""
-# run_setup LABEL STATUS ARGS...: runs ./setup, requires STATUS as its exit status, keeps the output in OUT.
+SETUP="$ROOT/setup"
+# run_setup LABEL STATUS ARGS...: runs $SETUP, requires STATUS as its exit status, keeps the output in OUT.
 run_setup() {
     local label="$1" want="$2" code=0
     shift 2
     OUT="$WORK/out-$RANDOM.txt"
-    "$ROOT/setup" "$@" > "$OUT" 2>&1 || code=$?
+    "$SETUP" "$@" > "$OUT" 2>&1 || code=$?
     if [[ "$code" != "$want" ]]; then
         echo "FAIL: $label: ./setup $* exited $code, expected $want" >&2
         cat "$OUT" >&2
@@ -135,6 +145,16 @@ expect_text() {
 expect_file() {
     if ! grep -Fxq -- "$2" "$1" 2>/dev/null; then
         echo "FAIL: $3: line \"$2\" is missing from $1" >&2
+        exit 1
+    fi
+    echo "ok: $3"
+}
+
+# expect_row NAME TEXT LABEL: the last run's output has a row for NAME that contains TEXT.
+expect_row() {
+    if ! grep -F -- " $1 " "$OUT" | grep -Fq -- "$2"; then
+        echo "FAIL: $3: no \"$1\" row with \"$2\"" >&2
+        cat "$OUT" >&2
         exit 1
     fi
     echo "ok: $3"
@@ -216,6 +236,28 @@ diff -r "$WORK/latest-model-backup" "$PI_DIR/extensions/latest-model" >/dev/null
 [[ -z "$(ls -A "$PI_DIR/extensions" | grep -E '\.latest-model\.(tmp|old)\.')" ]] || { echo "FAIL: temporary paths were not cleaned up" >&2; exit 1; }
 unset CP_MODE
 echo "ok: failed copy preserved the old item and cleaned up temporary paths"
+
+# 6c. Junk files: a Finder .DS_Store or a Python cache in an installed copy is not a local change.
+touch "$SKILLS_DIR/grill-me/.DS_Store"
+mkdir -p "$SKILLS_DIR/grill-me/__pycache__"
+touch "$SKILLS_DIR/grill-me/__pycache__/x.cpython-312.pyc"
+run_setup "list with junk in an installed skill exits 0" 0 list pi-skills
+expect_row grill-me "up to date" "junk in an installed copy is not a local change"
+
+# 7a. Junk in the repository is never copied. The sandbox repository's fixture extension gets junk first.
+SETUP="$REPO/setup"
+mkdir -p "$FIXTURES/fixture-ext/__pycache__" "$FIXTURES/fixture-ext/node_modules/left-behind" "$FIXTURES/fixture-ext/lib/__pycache__"
+touch "$FIXTURES/fixture-ext/.DS_Store" "$FIXTURES/fixture-ext/__pycache__/a.pyc" "$FIXTURES/fixture-ext/node_modules/left-behind/index.js"
+printf 'export const x = 1;\n' > "$FIXTURES/fixture-ext/lib/util.ts"
+touch "$FIXTURES/fixture-ext/lib/__pycache__/b.pyc" "$FIXTURES/fixture-ext/lib/stray.pyc"
+run_setup "fixture extension with junk in the repository installs" 0 install fixture-ext
+[[ -f "$PI_DIR/extensions/fixture-ext/index.ts" && -f "$PI_DIR/extensions/fixture-ext/lib/util.ts" ]] || { echo "FAIL: fixture-ext was not copied" >&2; exit 1; }
+junk="$(cd "$PI_DIR/extensions/fixture-ext" && find . \( -name .DS_Store -o -name __pycache__ -o -name node_modules -o -name '*.pyc' \) -print)"
+[[ -z "$junk" ]] || { echo "FAIL: junk was copied into the installed extension:" >&2; echo "$junk" >&2; exit 1; }
+echo "ok: junk in the repository was not copied"
+run_setup "fixture extension re-run exits 0" 0 install fixture-ext
+expect_row fixture-ext "up to date" "junk in the repository does not change the hash"
+SETUP="$ROOT/setup"
 
 # 7. Nothing was run that can change the machine outside the temporary folders.
 unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp )' "$LOG" || true)"

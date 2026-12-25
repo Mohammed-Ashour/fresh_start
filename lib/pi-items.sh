@@ -14,6 +14,28 @@ RETIRED_DONE=false
 # Extensions that were replaced. An installed copy is removed so it does not load next to its replacement.
 RETIRED_EXTENSIONS="auto-mode"
 
+# Junk that is never hashed or copied: Finder metadata, Python caches, and installed npm dependencies.
+# A Finder .DS_Store in an installed copy is therefore not a local change, and a node_modules folder in
+# the checkout is never shipped (the dependency step installs a fresh one in the copy).
+JUNK_PATTERNS=(.DS_Store ._.DS_Store __pycache__ .pytest_cache .mypy_cache .ruff_cache node_modules '*.pyc')
+# find arguments that match a junk name: -name A -o -name B ...
+JUNK_FIND=()
+for junk_pattern in "${JUNK_PATTERNS[@]}"; do
+    [[ ${#JUNK_FIND[@]} -gt 0 ]] && JUNK_FIND+=(-o)
+    JUNK_FIND+=(-name "$junk_pattern")
+done
+unset junk_pattern
+
+# is_junk NAME: 0 when a file or folder name is junk.
+is_junk() {
+    local pattern
+    for pattern in "${JUNK_PATTERNS[@]}"; do
+        # shellcheck disable=SC2254  # the pattern is a glob on purpose
+        case "$1" in $pattern) return 0 ;; esac
+    done
+    return 1
+}
+
 pi_dir() {
     echo "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 }
@@ -64,7 +86,7 @@ hash_item() {
             cd "$path" || exit 1
             local entries entry digest executable k=0
             local -a files=() digests=()
-            entries="$(find . \( -type f -o -type l \) -print | LC_ALL=C sort)"
+            entries="$(find . \( "${JUNK_FIND[@]}" \) -prune -o \( -type f -o -type l \) -print | LC_ALL=C sort)"
             while IFS= read -r entry; do
                 if [[ -n "$entry" && ! -L "$entry" ]]; then files+=("$entry"); fi
             done <<< "$entries"
@@ -83,6 +105,27 @@ hash_item() {
             done <<< "$entries"
         ) | hash_stream
     fi
+}
+
+# copy_item SOURCE DEST: copies a file, link, or folder to DEST (which must not exist), leaving out junk.
+# A folder's top-level junk (such as a large node_modules) is never copied; nested junk is removed after.
+copy_item() {
+    local source="$1" dest="$2" entry
+    local -a entries=()
+    if [[ -L "$source" || ! -d "$source" ]]; then
+        cp -R "$source" "$dest"
+        return
+    fi
+    mkdir "$dest" || return 1
+    for entry in "$source"/* "$source"/.[!.]* "$source"/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        is_junk "${entry##*/}" && continue
+        entries+=("$entry")
+    done
+    if [[ ${#entries[@]} -gt 0 ]]; then
+        cp -R "${entries[@]}" "$dest/" || return 1
+    fi
+    find "$dest" -mindepth 1 \( "${JUNK_FIND[@]}" \) -prune -exec rm -rf {} + || return 1
 }
 
 # state_get FILE NAME and state_remove FILE NAME read and edit the state file.
@@ -318,7 +361,7 @@ pi_run() {
         local tmp_path="$staging_dir/.${target_name}.tmp.$$"
         local old_path="$staging_dir/.${target_name}.old.$$"
         rm -rf "$tmp_path" "$old_path"
-        if ! cp -R "$source_path" "$tmp_path"; then
+        if ! copy_item "$source_path" "$tmp_path"; then
             rm -rf "$tmp_path"
             ui_row "✗" "$UI_RED" "$name" "copy failed" "$target_path"
             RESULT_FAILED+=("$name")
