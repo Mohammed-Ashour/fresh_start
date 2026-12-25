@@ -1,3 +1,3 @@
 import { plugin } from "@earendil-works/pi-roam/v1";
 
-export const vibePlugin = plugin("local.mistral-vibe");
+export const vibePlugin = plugin("local.mistralvibe");

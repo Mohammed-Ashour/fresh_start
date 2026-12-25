@@ -12,18 +12,23 @@ import { createRoamRuntime, warmChoice } from "../runtime.ts";
 
 const agent = fileURLToPath(new URL("../../tests/fake-agent.mjs", import.meta.url));
 
-function sandbox(t: { after(fn: () => void): void }) {
+function sandbox(t: { after(fn: () => void | Promise<void>): void }) {
   const root = mkdtempSync(join(tmpdir(), "mistral-vibe-roam-"));
   const source = join(root, "vibe-home");
   mkdirSync(source);
   writeFileSync(join(source, "config.toml"), "");
   const log = join(root, "fake.log");
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const closers: (() => Promise<void>)[] = [];
+  // Runtimes close first (their vibe-acp processes write session logs into the sandbox).
+  t.after(async () => {
+    await Promise.allSettled(closers.map((close) => close()));
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   const env = { ...process.env, HOME: root, VIBE_HOME: source, MISTRAL_VIBE_CACHE_DIR: join(root, "cache"), FAKE_LOG: log };
   const events = (kind: string) => existsSync(log)
     ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.event === kind)
     : [];
-  return { env, events };
+  return { env, events, closers };
 }
 
 const model = {
@@ -44,10 +49,10 @@ async function done(stream: AsyncIterable<AssistantMessageEvent>): Promise<Assis
   return (last as Extract<AssistantMessageEvent, { type: "done" }>).message;
 }
 
-async function steered(t: { after(fn: () => void): void }, tail: (result: Message) => Message[]) {
+async function steered(t: { after(fn: () => void | Promise<void>): void }, tail: (result: Message) => Message[]) {
   const box = sandbox(t);
   const runtime = createRoamRuntime({ command: process.execPath, args: [agent], env: box.env, spare: false, persistHints: false });
-  t.after(() => runtime.close());
+  box.closers.push(() => runtime.close());
   const p = runtime.provider;
   const input = user("run USE_TOOL:codemode");
   const ctx = (messages: Message[]) => ({ messages }) as TranscriptContext;
@@ -56,7 +61,9 @@ async function steered(t: { after(fn: () => void): void }, tail: (result: Messag
   const call = first.content.find((b) => b.type === "toolCall");
   assert.ok(call && call.type === "toolCall");
   const result: Message = { role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: "42" }], isError: false, timestamp: Date.now() };
-  const second = await done(p.streamSimple(model as never, ctx([system, input, first, ...tail(result)]), { sessionId: "conv-1" }));
+  // Roam persists the transcript: every message comes back as a new object (structured clone).
+  const persisted = structuredClone([system, input, first, ...tail(result)]);
+  const second = await done(p.streamSimple(model as never, ctx(persisted), { sessionId: "conv-1" }));
   return { box, second };
 }
 
@@ -72,6 +79,7 @@ test("Roam steeringMode all: several steers after a write arrive together, in or
   const text = box.events("toolResult")[0].text;
   assert.match(text, /renamed the file[\s\S]*STEER-1[\s\S]*STEER-2/);
   assert.equal(box.events("sessionNew").length, 1);
+  assert.equal(box.events("prompt").length, 1, "the cloned transcript continued the live prompt: no rebuild");
 });
 
 test("prewarm follows the session settings only for our providers", () => {
@@ -88,7 +96,7 @@ test("prewarm follows the session settings only for our providers", () => {
 test("follow() prewarms a configured session before the first request", async (t) => {
   const box = sandbox(t);
   const runtime = createRoamRuntime({ command: process.execPath, args: [agent], env: box.env, spare: false, persistHints: false });
-  t.after(() => runtime.close());
+  box.closers.push(() => runtime.close());
   // Roam stores host levels; the cached catalog maps them to Vibe values.
   writeCache(cacheFile(box.env), { at: Date.now(), source: "test", models: [{ id: "fake-two", name: "Fake Two", levels: ["low", "high", "max"] }] });
   runtime.follow({ known: true, model: { provider: "thing-123", model: "fake-two", thinking: "max" } }, new Set(["thing-123"]));
