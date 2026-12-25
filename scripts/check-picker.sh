@@ -1,10 +1,11 @@
 #!/bin/bash
 #
 # scripts/check-picker.sh - scripted key test for the ./setup picker (lib/installer-ui.sh ui_pick).
-# Feeds keystrokes (arrow keys as escape sequences, Space, numbers, the / filter) through stdin with a fixed
-# 80 x 24 terminal, then checks the marked items, the screen text, and that no rendered line is wider than
-# 79 columns. No terminal or network needed. When python3 is there, a last test drives the picker in a
-# pseudo-terminal to check key timing and that the terminal is put back after a plan and after Ctrl-C.
+# Feeds keystrokes (arrow keys as escape sequences, Space, Tab, numbers, the / filter) through stdin with a
+# fixed 80 x 24 terminal, then checks the marked items, the screen text, and that no rendered line is wider
+# than 79 columns. No terminal or network needed. When python3 is there, the last tests drive the picker in
+# a pseudo-terminal: key timing (a lone Esc), the terminal mode while it runs, and that the terminal is put
+# back after a plan, Ctrl-C, TERM, Ctrl-Z (and set up again on resume), a fatal error, and a hang-up.
 #
 # Usage: scripts/check-picker.sh
 
@@ -87,6 +88,8 @@ LEFT='\033[D'
 HOME_KEY='\033[H'
 END_KEY='\033[F'
 PGDN='\033[6~'
+SS3_UP='\033OA'
+SS3_DOWN='\033OB'
 TAB='\t'
 ESC='\033'
 BS='\177'
@@ -136,10 +139,11 @@ expect_text "groups screen lists every category" "  2  [ ]  Editor"
 expect_text "the cursor row has the marker" "▸ 1  [x]  Core"
 expect_text "the key line names the keys" "↑↓ move  Space tick  → open  / filter  a all  n none  Enter plan  q quit"
 
-# 2. A second number clears the group again; q quits without a plan.
-keys "1\n1\nq"
-expect_rc "toggle twice then quit" 1
-expect_result "toggle twice then quit" ""
+# 2. A second number clears the group again; ticking another group shows the first one stayed clear.
+keys "1\n1\n2\n\n"
+expect_rc "toggle twice, tick another, plan" 0
+expect_result "toggle twice, tick another, plan" "zed zed-settings ghostty"
+expect_text "the group toggled twice is clear" "  1  [ ]  Core"
 
 # 3. o<n> opens a group; a number toggles one item; b goes back; Enter plans.
 keys "o2\n2\nb\n"
@@ -195,6 +199,9 @@ keys "${UP} \n"
 expect_result "up at the top stays on the first group" "zsh git"
 keys "jjk \n"
 expect_result "j and k move like the arrows" "zed zed-settings ghostty"
+# Terminals in application cursor mode send SS3 arrows (Esc O B) instead of CSI (Esc [ B).
+keys "${SS3_DOWN}${SS3_DOWN}${SS3_UP} \n"
+expect_result "SS3 arrows move like CSI arrows" "zed zed-settings ghostty"
 
 # 10. Right opens the group under the cursor; Space ticks one item; Left goes back.
 keys "${DOWN}${RIGHT}${DOWN} ${LEFT}\n"
@@ -305,28 +312,46 @@ TEST_ROWS=24
 
 # ── a real terminal ──────────────────────────────────────────────────────────
 
-# 21. In a pseudo-terminal: arrows and a lone Esc from real key timing, the terminal put back after the
-# picker returns, and after Ctrl-C. Needs python3 for the pty module; skipped without it.
+# 21. In a pseudo-terminal, with real key timing. Needs python3 for the pty module; skipped without it.
 if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import pty' >/dev/null 2>&1; then
+    # PICKER_TEST_MODE: "error" makes the second frame fail with a fatal error; "hangup" ignores SIGHUP.
     cat > "$WORK/driver.sh" <<DRIVER
+echo \$\$ > "$WORK/pid"
 source "$PWD/lib/installer-ui.sh"
 source "$WORK/fixture.sh"
 export FRESH_START_PICKER=builtin
+case "\${PICKER_TEST_MODE:-}" in
+    error)
+        eval "orig_\$(declare -f pick_footer)"
+        draws=0
+        pick_footer() { draws=\$((draws + 1)); [[ \$draws -lt 2 ]] || echo \$((1 / 0)); orig_pick_footer; }
+        ;;
+    hangup) trap '' HUP ;;
+esac
 ui_pick
 rc=\$?
 echo "RESULT=[\${PICK_RESULT[*]+\${PICK_RESULT[*]}}] RC=\$rc"
+echo "RC=\$rc" > "$WORK/done"
 DRIVER
-    # pty_run KEYS...: runs the driver in an 80 x 24 pty, then prints the terminal mode it left behind.
-    # Each KEY is DELAY:TEXT, TEXT with backslash escapes, sent after DELAY seconds.
+    # pty_run STEP...: runs the driver in an 80 x 24 pty, then prints everything it wrote, its exit status
+    # (EXIT=) and the terminal mode it left behind (AFTER=). Each STEP is DELAY:ACTION, done after DELAY
+    # seconds. ACTION is text to type (backslash escapes allowed) or one of:
+    #   @mark    writes @@MARK@@ into the captured output, to split it into segments
+    #   @mode    writes MODE=, the terminal's echo and line mode at that moment
+    #   @term    sends TERM to the driver
+    #   @cont    sends CONT to the pty's process group, as fg would after Ctrl-Z
+    #   @hangup  closes the pty, then writes HANGUP=returned when the picker returned within 4 s, or
+    #            HANGUP=spinning when it had to be killed
     pty_run() {
-        python3 -I - "$WORK/driver.sh" "$@" <<'PY'
-import fcntl, os, pty, select, struct, sys, termios, time
-driver, steps = sys.argv[1], sys.argv[2:]
+        rm -f "$WORK/pid" "$WORK/done"
+        python3 -I - "$WORK" "$@" <<'PY'
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+work, steps = sys.argv[1], sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
     os.execv('/bin/bash', ['/bin/bash', '-c',
-        '/bin/bash "$0"; echo "EXIT=$?"; stty -a | tr " " "\\n" | grep -E "^-?(icanon|echo)$" | tr "\\n" " "; echo',
-        driver])
+        '/bin/bash "$0"; echo "EXIT=$?"; printf AFTER=; stty -a | tr " " "\\n" | grep -E "^-?(icanon|echo)$" | tr "\\n" " "; echo',
+        work + '/driver.sh'])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
 out = b''
 def drain(seconds):
@@ -343,23 +368,105 @@ def drain(seconds):
                 return False
             out += data
     return True
+def driver_pid():
+    try:
+        return int(open(work + '/pid').read())
+    except (OSError, ValueError):
+        return None
+hung = False
 drain(0.8)
 for step in steps:
     delay, text = step.split(':', 1)
     drain(float(delay))
-    os.write(fd, text.encode().decode('unicode_escape').encode('latin-1'))
-drain(3)
+    if text == '@mark':
+        out += b'@@MARK@@'
+    elif text == '@mode':
+        lflag = termios.tcgetattr(fd)[3]
+        out += b'MODE=%sicanon %secho ' % (b'' if lflag & termios.ICANON else b'-', b'' if lflag & termios.ECHO else b'-')
+    elif text == '@term':
+        os.kill(driver_pid(), signal.SIGTERM)
+    elif text == '@cont':
+        os.killpg(pid, signal.SIGCONT)
+    elif text == '@hangup':
+        os.close(fd)
+        hung = True
+        end = time.time() + 4
+        while time.time() < end and not os.path.exists(work + '/done'):
+            time.sleep(0.1)
+        out += b'HANGUP=returned' if os.path.exists(work + '/done') else b'HANGUP=spinning'
+        break
+    else:
+        os.write(fd, text.encode().decode('unicode_escape').encode('latin-1'))
+if not hung:
+    drain(3)
+for p in (driver_pid(), pid):
+    try:
+        os.kill(p, signal.SIGKILL)
+    except (OSError, TypeError):
+        pass
 sys.stdout.write(out.decode('utf-8', 'replace'))
 PY
     }
-    OUT="$(pty_run '0.3:\x1b[B' '0.3: ' '0.3:\x1b[C' '0.3:\x1b' '0.6:\r')"
+    # segment N: sets SEG to the part of OUT after the Nth @@MARK@@ and before the next one.
+    segment() {
+        local rest=$OUT i
+        for ((i = 0; i < $1; i++)); do rest=${rest#*@@MARK@@}; done
+        SEG=${rest%%@@MARK@@*}
+    }
+    expect_seg() {
+        case "$SEG" in
+            *"$2"*) ;;
+            *) fail "$1: does not show \"$2\"" ;;
+        esac
+    }
+
+    # 21a. Arrows, Space and a plan; echo and line mode are off while the picker runs and back after it.
+    # A lone Esc goes back to the groups at once (within the 0.6 s before Enter), not when the next key comes.
+    OUT="$(pty_run '0.3:@mode' '0:\x1b[B' '0.3: ' '0.3:\x1b[C' '0.3:@mark' '0:\x1b' '0.6:@mark' '0:\r')"
     expect_text "pty: arrows, Space, lone Esc, Enter" "RESULT=[zed zed-settings ghostty] RC=0"
-    expect_text "pty: echo and line mode are back after a plan" "icanon echo"
+    expect_text "pty: echo and line mode are off in the picker" "MODE=-icanon -echo"
+    expect_text "pty: the picker uses the alternate screen" $'\033[?1049h'
+    expect_text "pty: the main screen is back" $'\033[?1049l'
+    expect_text "pty: echo and line mode are back after a plan" "AFTER=icanon echo"
     expect_text "pty: the cursor is shown again" $'\033[?25h'
+    segment 1
+    expect_seg "pty: a lone Esc redraws the groups before another key" "→ open"
+
+    # 21b. Ctrl-C exits 130 and puts the terminal back.
     OUT="$(pty_run '0.3:\x1b[B' '0.3: ' '0.3:\x03')"
     expect_text "pty: Ctrl-C exits 130" "EXIT=130"
-    expect_text "pty: echo and line mode are back after Ctrl-C" "icanon echo"
+    expect_text "pty: echo and line mode are back after Ctrl-C" "AFTER=icanon echo"
     case "$OUT" in *"RESULT="*) fail "pty: Ctrl-C still returned a result" ;; esac
+
+    # 21c. TERM exits 143 and puts the terminal back.
+    OUT="$(pty_run '0.3:\x1b[B' '0.3:@term')"
+    expect_text "pty: TERM exits 143" "EXIT=143"
+    expect_text "pty: echo and line mode are back after TERM" "AFTER=icanon echo"
+    case "$OUT" in *"RESULT="*) fail "pty: TERM still returned a result" ;; esac
+
+    # 21d. Ctrl-Z puts the terminal back before stopping; on resume the picker sets it up and redraws by
+    # itself, and keeps its state (the cursor is still on Editor).
+    OUT="$(pty_run '0.3:\x1b[B' '0.3:@mark' '0:\x1a' '1.8:@mode' '0:@mark' '0:@cont' '1.8:@mark' '0: ' '0.3:\r')"
+    segment 1
+    expect_seg "pty: Ctrl-Z shows the cursor and leaves the alternate screen" $'\033[?25h\033[?1049l'
+    expect_seg "pty: echo and line mode are back while stopped" "MODE=icanon echo"
+    segment 2
+    expect_seg "pty: resume enters the alternate screen again" $'\033[?1049h'
+    expect_seg "pty: resume redraws without a key" "→ open"
+    expect_text "pty: the picker works after resume" "RESULT=[zed zed-settings ghostty] RC=0"
+    expect_text "pty: echo and line mode are back after resume and a plan" "AFTER=icanon echo"
+
+    # 21e. A fatal error inside the picker: its message is printed after the main screen is back.
+    OUT="$(PICKER_TEST_MODE=error pty_run '0.3:\x1b[B')"
+    SEG=${OUT##*$'\033[?1049l'}
+    expect_seg "pty: the error message comes after the alternate screen" "division by 0"
+    expect_text "pty: echo and line mode are back after an error" "AFTER=icanon echo"
+
+    # 21f. The terminal hangs up while SIGHUP is ignored: the picker sees the end of input and returns.
+    OUT="$(PICKER_TEST_MODE=hangup pty_run '0.3:\x1b[B' '0.3:@hangup')"
+    expect_text "pty: the picker returns after a hang-up" "HANGUP=returned"
+    # Only the last line: bash keeps the output the dead terminal refused and flushes it into that file.
+    [[ "$(tail -n 1 "$WORK/done" 2>/dev/null)" == "RC=1" ]] || fail "pty: a hang-up quits the picker (exit 1)"
 else
     echo "skip: python3 with pty not found; terminal tests not run"
 fi
