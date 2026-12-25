@@ -323,7 +323,7 @@ pick_draw_filter() {
     pick_clip_v "$text" $((PICK_COLS - 1))
     pick_add "$PICK_CLIP"
     cat_w=$PICK_NAME_W
-    [[ $cat_w -gt 14 ]] && cat_w=14
+    [[ $cat_w -gt 15 ]] && cat_w=15
     end=$((PICK_TOP_F + PICK_VIS))
     [[ $end -gt $nmatch ]] && end=$nmatch
     for ((r = PICK_TOP_F; r < end; r++)); do
