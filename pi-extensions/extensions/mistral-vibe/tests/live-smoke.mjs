@@ -3,7 +3,8 @@
 //
 //   MISTRAL_VIBE_LIVE=1 node tests/live-smoke.mjs [--model mistral-5-0-nano] [--thinking low]
 //
-// Three one-word prompts: a cold first turn, a prewarmed first turn, and a warm second turn.
+// Four one-word prompts: a cold first turn, a prewarmed first turn, a warm second turn, and a turn in
+// a new core that resumes the session from its persisted resume point (a host restart).
 // It never writes to ~/.vibe: top-level files are copied into a private temp source home (the core
 // then stages its own home from that copy), the cwd is a temp folder, and both are removed at the
 // end. Nothing secret is printed. Not part of test.sh.
@@ -13,7 +14,7 @@ import { join } from "node:path";
 import { core, host } from "./helpers.mjs";
 
 if (process.env.MISTRAL_VIBE_LIVE !== "1") {
-  console.log("Set MISTRAL_VIBE_LIVE=1 to run the live smoke test (it sends three tiny prompts).");
+  console.log("Set MISTRAL_VIBE_LIVE=1 to run the live smoke test (it sends four tiny prompts).");
   process.exit(0);
 }
 const opt = (name, fallback) => {
@@ -58,6 +59,8 @@ async function timedTurn(vibe, messages, key) {
 }
 
 const results = {};
+let transcript = [];
+let point;
 const turns = [];
 const debug = (event, data) => { if (event === "turn") turns.push(data?.path); };
 try {
@@ -82,6 +85,17 @@ try {
       const t2 = await timedTurn(vibe, [...first, t1.message, user("Reply with exactly one word: again")], "warm");
       results.secondTurn = { firstTokenMs: t2.first, totalMs: t2.total, usage: tokens(t2.message.usage) };
       results.stats = vibe.pool.stats;
+      transcript = [...first, t1.message, user("Reply with exactly one word: again"), t2.message];
+      point = vibe.pool.resumePoint("warm");
+    } finally { await vibe.close(); }
+  }
+  // 4. A new core (a host restart) resumes that Vibe session from the persisted point: no replay.
+  {
+    const vibe = core.createVibeCore(host, { env, spare: false, persistHints: false, debug });
+    try {
+      if (point) vibe.pool.seed("warm", point);
+      const t3 = await timedTurn(vibe, [...transcript, user("Reply with exactly one word: resumed")], "warm");
+      results.resumedTurn = { firstTokenMs: t3.first, totalMs: t3.total, usage: tokens(t3.message.usage), replays: vibe.pool.stats.replays };
     } finally { await vibe.close(); }
   }
   results.paths = turns;

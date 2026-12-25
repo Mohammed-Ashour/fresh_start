@@ -3,7 +3,7 @@
 Mistral Vibe models in Pi and Pi Roam through the local `vibe-acp`, built to be fast and to never lose a message you send while Vibe works.
 
 - **Pi**: `index.ts`, provider `mistral-vibe` (it does not clash with pi-vibe-acp's `vibe`).
-- **Pi Roam**: `roam/`, plugin `local.mistral-vibe`, shown as **Mistral Vibe (fast ACP)**.
+- **Pi Roam**: `roam/`, plugin `local.mistralvibe`, shown as **Mistral Vibe (fast ACP)**.
 - **Shared engine**: `core/`, no dependencies. Both hosts import it.
 
 Vibe's own tools are off. Every action Vibe takes runs as a host tool call (Pi's or Roam's), with the host's approvals and rendering.
@@ -22,6 +22,10 @@ Vibe's own tools are off. Every action Vibe takes runs as a host tool call (Pi's
 | Images dropped | Sent as ACP image content when Vibe supports it. |
 | Thinking level rounded up (`medium` became `high`) | Rounded down to the nearest level the model has. |
 | Model list needs a Vibe start | Read from Vibe's own model catalog cache, then refreshed in the background and cached for 24 h. |
+| System prompt changes ignored | Pi's mid-conversation prompt updates (model switch, tools, skills, context files) reach Vibe as `<system_update>` with the next prompt or tool result. |
+| Esc waits for Vibe | Esc returns at once, also during start-up (the starting process becomes the spare). A cancel Vibe does not confirm within 3 s replaces the process and resumes the session, so two prompts never overlap. |
+| Summaries keep processes alive | Pi's compaction and branch summaries (one-off calls) give their process back as soon as they end. |
+| Restarts replay the conversation | Pi stores the Vibe session id in a small custom session entry; after a restart, `/reload` or `/resume` the next turn resumes that session. |
 
 ## Install
 
@@ -36,7 +40,7 @@ With the repository installer (from the repository root):
 ./setup update                          # later: apply repository changes to unedited copies
 ```
 
-Pi Roam loads `~/.config/pi/plugins` itself, so the installer needs no `pi-roam plugin install`. Do not also add this folder as a plugin source by hand: Roam would then see `local.mistral-vibe` twice.
+Pi Roam loads `~/.config/pi/plugins` itself, so the installer needs no `pi-roam plugin install`. Do not also add this folder as a plugin source by hand: Roam would then see `local.mistralvibe` twice.
 
 By hand instead, Pi:
 
@@ -71,9 +75,11 @@ All optional, read from the environment.
 | `MISTRAL_VIBE_SPARE` | on | `0` turns off the spare process |
 | `MISTRAL_VIBE_NO_PREWARM` | off | `1` turns off prewarming |
 | `MISTRAL_VIBE_MODE` | Vibe's default | Vibe mode set on new sessions |
-| `MISTRAL_VIBE_STEER` | `inline` | `followup` always sends steering as a separate prompt; `off` reproduces the old lost-message bug (diagnostics only) |
-| `MISTRAL_VIBE_CACHE_DIR` | `~/Library/Caches/mistral-vibe` (macOS), else `$XDG_CACHE_HOME/mistral-vibe` | Model list and prewarm hints |
-| `MISTRAL_VIBE_DEBUG` | off | Path of a JSONL file for timing and turn-path events (no message content) |
+| `MISTRAL_VIBE_STEER` | `inline` | `followup` always sends steering as a separate prompt; `off` reproduces the old lost-message bug (diagnostics only). Any other value warns and uses `inline` |
+| `MISTRAL_VIBE_CACHE_DIR` | `~/Library/Caches/mistral-vibe` (macOS), else `$XDG_CACHE_HOME/mistral-vibe` | Model list, prewarm hints, and Vibe's session logs (`sessions/`, 0700, pruned after 30 days) |
+| `MISTRAL_VIBE_DEBUG` | off | Path of a JSONL file (0600) for timing and turn-path events (no message content) |
+
+Temp folders are named `mistral-vibe-home-<pid>-*` and `mistral-vibe-cwd-<pid>-*` (0700). The staged home holds copies of Vibe's OAuth tokens, so each start removes those whose process is gone (after a crash or `kill -9`).
 
 ## Tests
 
@@ -91,4 +97,6 @@ MISTRAL_VIBE_LIVE=1 node pi-extensions/extensions/mistral-vibe/tests/live-smoke.
 - **Tool search.** Vibe sometimes runs its "searching for relevant tools" step before calling a host tool. That step is inside Vibe.
 - **Tool lists cannot change mid-session in Vibe.** New tools are reached through a `call_tool` meta tool, and the change is announced in the next prompt.
 - **Forks only at the end.** Vibe forks a session at its latest message, so editing an older message replays the conversation on a warm session.
-- **Snapshots are in memory.** After a Pi or Roam restart, the first turn of an old conversation is replayed once.
+- **Pi `/fork` replays once.** The fork gets a new Pi session id while the original may keep using the Vibe session, and Vibe forks only at a session's end, so the forked conversation's first turn replays it. Restarts, `/reload` and `/resume` resume instead. A transcript that no longer matches the stored point (a branch from an earlier message) also replays.
+- **Pi Roam restarts replay once.** Roam keeps its own per-conversation provider id but the plugin has no session store there yet, so the first turn of an old conversation after a Roam restart replays it.
+- **`max_turn_requests`** ends the turn as a normal stop; a `refusal` is an error.

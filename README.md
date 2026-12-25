@@ -219,7 +219,7 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 - `/diff-review-web-stop` stops the localhost review server
 
 **Mistral Vibe** (`mistral-vibe` for Pi, `mistral-vibe-roam` for Pi Roam; needs a signed-in Mistral Vibe with `vibe-acp`, which the installer does not set up)
-- Mistral Vibe models in Pi (`mistral-vibe` provider) and in Pi Roam (`local.mistral-vibe` plugin) through the local `vibe-acp`
+- Mistral Vibe models in Pi (`mistral-vibe` provider) and in Pi Roam (`local.mistralvibe` plugin) through the local `vibe-acp`
 - a warm, configured Vibe session is ready before the first message, so the first turn takes about 0.5 s instead of 4 to 12 s
 - messages you send while Vibe works reach it at its next step instead of being lost
 - every Vibe action runs as a Pi or Roam tool call; see `pi-extensions/extensions/mistral-vibe/README.md` and `BENCHMARK.md`
