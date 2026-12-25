@@ -673,7 +673,7 @@ pi_run() {
         # Stage temp files in a hidden directory next to the target, outside the discovery root.
         # Verify same filesystem so mv stays an atomic rename, not copy+delete.
         local staging_dir
-        staging_dir="$(dirname "$target_dir")/.staging"
+        staging_dir="$(dirname "$target_dir")/.staging" || { RESULT_FAILED+=("$name"); return 1; }
         mkdir -p "$staging_dir" || { RESULT_FAILED+=("$name"); return 1; }
         local target_dev staging_dev
         target_dev=$(stat -f %d "$target_dir" 2>/dev/null || stat -c %d "$target_dir" 2>/dev/null)
