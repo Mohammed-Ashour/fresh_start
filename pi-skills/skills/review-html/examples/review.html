@@ -1,0 +1,279 @@
+<!doctype html><html lang="en" data-theme="frappe"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uHdEd8fy1eEfHPT2E5o0j4NrGoKX+nS6jvfLLoxAkUA='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Code review presentation example</title><style>:root,  :root[data-theme="paper"]{color-scheme:light;--canvas:#e9e3d5;--surface:#f8f4e8;--code:#f0edde;--panel:#e9e6d5;--border:#d2ceba;--text:#303a30;--muted:#626653;--dim:#646856;--accent:#3e5e43;--button-text:#f5f1e4;--related:#696d50;--critical:#823f50;--high:#974a38;--medium:#7b601f;--low:#5b692d;--info:#3d6652;--severity-critical:#823f50;--severity-high:#974a38;--severity-medium:#7b601f;--severity-low:#5b692d;--severity-info:#3d6652;--graph-0:#823f50;--graph-0-text:#ffffff;--graph-1:#974a38;--graph-1-text:#ffffff;--graph-2:#7b601f;--graph-2-text:#ffffff;--graph-3:#5b692d;--graph-3-text:#ffffff;--graph-4:#3d6652;--graph-4-text:#ffffff}
+ :root[data-theme="latte"]{color-scheme:light;--canvas:#dce0e8;--surface:#eff1f5;--code:#e6e9ef;--panel:#ccd0da;--border:#bcc0cc;--text:#4c4f69;--muted:#55576a;--dim:#565866;--accent:#7d32df;--button-text:#eff1f5;--related:#656878;--critical:#d20f39;--high:#b2460a;--medium:#935e15;--low:#2f751f;--info:#127176;--severity-critical:#d20f39;--severity-high:#b2460a;--severity-medium:#935e15;--severity-low:#2f751f;--severity-info:#127176;--graph-0:#d20f39;--graph-0-text:#ffffff;--graph-1:#b2460a;--graph-1-text:#ffffff;--graph-2:#935e15;--graph-2-text:#ffffff;--graph-3:#2f751f;--graph-3-text:#ffffff;--graph-4:#127176;--graph-4-text:#ffffff}
+ :root[data-theme="frappe"]{color-scheme:dark;--canvas:#232634;--surface:#303446;--code:#292c3c;--panel:#414559;--border:#51576d;--text:#c6d0f5;--muted:#acb4d5;--dim:#aeb5cc;--accent:#a6d189;--button-text:#232634;--related:#99a1be;--critical:#e8888a;--high:#ef9f76;--medium:#e5c890;--low:#a6d189;--info:#81c8be;--severity-critical:#e8888a;--severity-high:#ef9f76;--severity-medium:#e5c890;--severity-low:#a6d189;--severity-info:#81c8be;--graph-0:#e8888a;--graph-0-text:#1a1f1a;--graph-1:#ef9f76;--graph-1-text:#1a1f1a;--graph-2:#e5c890;--graph-2-text:#1a1f1a;--graph-3:#a6d189;--graph-3-text:#1a1f1a;--graph-4:#81c8be;--graph-4-text:#1a1f1a}
+ :root[data-theme="macchiato"]{color-scheme:dark;--canvas:#181926;--surface:#24273a;--code:#1e2030;--panel:#363a4f;--border:#494d64;--text:#cad3f5;--muted:#a5adcb;--dim:#9fa6be;--accent:#a6da95;--button-text:#181926;--related:#939ab7;--critical:#ed8796;--high:#f5a97f;--medium:#eed49f;--low:#a6da95;--info:#8bd5ca;--severity-critical:#ed8796;--severity-high:#f5a97f;--severity-medium:#eed49f;--severity-low:#a6da95;--severity-info:#8bd5ca;--graph-0:#ed8796;--graph-0-text:#1a1f1a;--graph-1:#f5a97f;--graph-1-text:#1a1f1a;--graph-2:#eed49f;--graph-2-text:#1a1f1a;--graph-3:#a6da95;--graph-3-text:#1a1f1a;--graph-4:#8bd5ca;--graph-4-text:#1a1f1a}
+ :root[data-theme="mocha"]{color-scheme:dark;--canvas:#11111b;--surface:#1e1e2e;--code:#181825;--panel:#313244;--border:#45475a;--text:#cdd6f4;--muted:#a6adc8;--dim:#979cb3;--accent:#a6e3a1;--button-text:#11111b;--related:#9399b2;--critical:#f38ba8;--high:#fab387;--medium:#f9e2af;--low:#a6e3a1;--info:#94e2d5;--severity-critical:#f38ba8;--severity-high:#fab387;--severity-medium:#f9e2af;--severity-low:#a6e3a1;--severity-info:#94e2d5;--graph-0:#f38ba8;--graph-0-text:#1a1f1a;--graph-1:#fab387;--graph-1-text:#1a1f1a;--graph-2:#f9e2af;--graph-2-text:#1a1f1a;--graph-3:#a6e3a1;--graph-3-text:#1a1f1a;--graph-4:#94e2d5;--graph-4-text:#1a1f1a}
+ :root[data-theme="everforest-light"]{color-scheme:light;--canvas:#efebd4;--surface:#fdf6e3;--code:#f4f0d9;--panel:#e6e2cc;--border:#bdc3af;--text:#546269;--muted:#566369;--dim:#596457;--accent:#5a7039;--button-text:#fdf6e3;--related:#647064;--critical:#a34e89;--high:#b63f3c;--medium:#8c6400;--low:#637001;--info:#257556;--severity-critical:#a34e89;--severity-high:#b63f3c;--severity-medium:#8c6400;--severity-low:#637001;--severity-info:#257556;--graph-0:#a34e89;--graph-0-text:#ffffff;--graph-1:#b63f3c;--graph-1-text:#ffffff;--graph-2:#8c6400;--graph-2-text:#ffffff;--graph-3:#637001;--graph-3-text:#ffffff;--graph-4:#257556;--graph-4-text:#ffffff}
+ :root[data-theme="everforest-dark"]{color-scheme:dark;--canvas:#232a2e;--surface:#2d353b;--code:#232a2e;--panel:#343f44;--border:#475258;--text:#d3c6aa;--muted:#a1ada4;--dim:#a0aba4;--accent:#a7c080;--button-text:#232a2e;--related:#a0aba4;--critical:#d699b6;--high:#e88a8c;--medium:#dbbc7f;--low:#a7c080;--info:#83c092;--severity-critical:#d699b6;--severity-high:#e88a8c;--severity-medium:#dbbc7f;--severity-low:#a7c080;--severity-info:#83c092;--graph-0:#d699b6;--graph-0-text:#1a1f1a;--graph-1:#e88a8c;--graph-1-text:#1a1f1a;--graph-2:#dbbc7f;--graph-2-text:#1a1f1a;--graph-3:#a7c080;--graph-3-text:#1a1f1a;--graph-4:#83c092;--graph-4-text:#1a1f1a}
+:root { font-family: "Avenir Next", "Segoe UI", sans-serif; color: var(--text); background: var(--canvas); }
+* { box-sizing: border-box; }
+body { overflow-wrap: anywhere; margin: 0; line-height: 1.7; font-size: 15px; -webkit-font-smoothing: antialiased; }
+body > header, main, footer { padding: 1.5rem clamp(1rem, 2.5vw, 2.5rem); max-width: 1920px; margin: auto; }
+body > header { padding-bottom: .7rem; }
+.report-scope, .report-meta dd, .review-limitations, figcaption, .context-label { white-space: pre-line; }
+.report-scope { max-width: 100ch; margin: .5rem 0 1rem; color: var(--muted); }
+.report-meta { display: flex; flex-wrap: wrap; gap: .75rem 3rem; margin: 0 0 .75rem; }
+.report-meta div { min-width: 180px; max-width: 80ch; }
+.report-meta dt { font-size: .75rem; color: var(--muted); }
+.report-meta dd { margin: .15rem 0 0; font-size: .85rem; overflow-wrap: anywhere; }
+.review-limitations { font-size: .8rem; color: var(--muted); padding: .5rem .75rem; border-left: 2px solid var(--border); background: var(--panel); max-width: 125ch; }
+.review-limitations p { margin: 0; } .review-limitations strong { color: var(--text); font-weight: 600; }
+nav { margin-top: .9rem; font-size: .8rem; } nav ul { margin-bottom: 0; }
+main { padding-top: 1rem; }
+h1 { margin: .2rem 0 .7rem; font-size: 1.75rem; letter-spacing: -.035em; font-weight: 650; line-height: 1.3; }
+h2 { font-size: 1rem; margin: 0; font-weight: 650; } h3 { font-size: .85rem; margin: 0 0 1rem; color: var(--text); }
+h4 { font-size: .8rem; margin: 1rem 0 .4rem; } p { margin: .6rem 0; overflow-wrap: anywhere; }
+.meta, .status, figcaption, footer, .copy-status, .code-key, .omitted { font-size: .8rem; color: var(--muted); }
+nav ul { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; padding-left: 1.2rem; }
+a { color: var(--accent); text-underline-offset: .2em; } :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.finding { --tone: var(--muted); --tint: var(--panel); --wash: var(--panel); margin-bottom: 2rem; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--tone); border-radius: 8px; }
+.tone-critical { --tone: var(--severity-critical); --tint: color-mix(in srgb, var(--tone) 12%, var(--surface)); --wash: color-mix(in srgb, var(--tone) 7%, var(--code)); }
+.tone-high { --tone: var(--severity-high); --tint: color-mix(in srgb, var(--tone) 12%, var(--surface)); --wash: color-mix(in srgb, var(--tone) 7%, var(--code)); }
+.tone-medium { --tone: var(--severity-medium); --tint: color-mix(in srgb, var(--tone) 12%, var(--surface)); --wash: color-mix(in srgb, var(--tone) 7%, var(--code)); }
+.tone-low { --tone: var(--severity-low); --tint: color-mix(in srgb, var(--tone) 12%, var(--surface)); --wash: color-mix(in srgb, var(--tone) 7%, var(--code)); }
+.tone-info { --tone: var(--severity-info); --tint: color-mix(in srgb, var(--tone) 12%, var(--surface)); --wash: color-mix(in srgb, var(--tone) 7%, var(--code)); }
+.finding > header { padding: 1rem 1.2rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; }
+.badge { display: inline-block; font-size: .75rem; padding: .12rem .5rem; margin: .5rem .35rem 0 0; border-radius: 4px; background: var(--panel); color: var(--muted); }
+.severity { background: var(--tint); color: var(--text); border-left: 3px solid var(--tone); font-weight: 650; }
+.columns { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); }
+.pane { padding: 1.4rem; min-width: 0; font-size: .9375rem; } .pane + .pane { border-left: 1px solid var(--border); }
+.source { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 1.2rem; overflow: hidden; }
+.source pre:focus-visible { outline-offset: -2px; }
+.source-label { padding: .65rem .8rem; background: var(--panel); border-bottom: 1px solid var(--border); }
+.source-label p { margin: 0; } .source-label strong { color: var(--text); font-weight: 600; }
+.context-label { font-size: .8rem; color: var(--muted); } .relationship { padding: .35rem .7rem; }
+pre { max-width: 100%; overflow-x: auto; margin: .6rem 0 1rem; background: var(--code); border: 1px solid var(--border); border-radius: 4px; padding: .65rem 0; line-height: 1.75; tab-size: 4; }
+.source pre { margin: 0; border: 0; border-radius: 0; }
+code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8rem; }
+.line { display: flex; min-width: max-content; padding-right: 1rem; border-left: 3px solid transparent; }
+.ln { flex: 0 0 4em; text-align: right; padding-right: 1em; color: var(--dim); user-select: none; }
+.flagged { border-left-color: var(--tone); background: var(--wash); } mark { color: inherit; background: transparent; }
+.affected { border-left: 3px dashed var(--related); background: var(--panel); }
+.source:target, .line:target { outline: 2px solid var(--accent); outline-offset: -2px; }
+.code-key { margin-bottom: .6rem; } .key { padding-left: .4rem; margin-right: .8rem; border-left: 3px solid var(--tone); } .key.related { border-left: 3px dashed var(--related); }
+.omitted { padding: .25rem .7rem; border-top: 1px dashed var(--border); background: var(--code); }
+figure { margin: 1.2rem 0; border-top: 1px solid var(--border); }
+svg { display: block; width: 100%; max-width: 310px; margin: auto; } svg rect { fill: var(--code); stroke: var(--border); }
+svg text { fill: var(--text); font-family: "Avenir Next", "Segoe UI", sans-serif; font-size: 13px; font-weight: 600; }
+svg .gstep-0 rect { fill: var(--graph-0); stroke: var(--graph-0); } svg .gstep-0 text { fill: var(--graph-0-text); } svg .gstep-1 rect { fill: var(--graph-1); stroke: var(--graph-1); } svg .gstep-1 text { fill: var(--graph-1-text); } svg .gstep-2 rect { fill: var(--graph-2); stroke: var(--graph-2); } svg .gstep-2 text { fill: var(--graph-2-text); } svg .gstep-3 rect { fill: var(--graph-3); stroke: var(--graph-3); } svg .gstep-3 text { fill: var(--graph-3-text); } svg .gstep-4 rect { fill: var(--graph-4); stroke: var(--graph-4); } svg .gstep-4 text { fill: var(--graph-4-text); } 
+svg path { stroke: var(--muted); fill: none; stroke-width: 1.5; }
+.status { border-left: 2px solid var(--border); padding-left: .7rem; }
+button { font: inherit; font-size: .8rem; cursor: pointer; color: var(--button-text); background: var(--accent); border: 1px solid var(--accent); border-radius: 5px; padding: .5rem .75rem; min-height: 40px; white-space: normal; }
+button:hover { background: var(--accent); border-color: var(--accent); } .copy-actions { max-width: 240px; flex-shrink: 0; } .copy-status { display: block; margin-top: .3rem; max-width: 34ch; }
+.copy-field { color: var(--text); display: block; width: 100%; min-height: 14rem; padding: .8rem; font: .85rem/1.6 ui-monospace, monospace; border: 1px solid var(--border); background: var(--surface); }
+[hidden] { display: none !important; } .copy-staging { position: fixed; left: -10000px; top: 0; }
+.copy-help { padding: 0 1.2rem 1rem; }
+.pr-health { margin: 1.1rem 0 .2rem; padding: 1rem 1.2rem; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--surface); }
+.pr-health h2 { margin-bottom: .4rem; }
+.health-bar { width: 100%; max-width: 620px; height: 16px; display: block; margin: .3rem 0 .4rem; border-radius: 3px; }
+.health-bar .seg-critical { fill: var(--severity-critical); } .health-bar .seg-high { fill: var(--severity-high); } .health-bar .seg-medium { fill: var(--severity-medium); } .health-bar .seg-low { fill: var(--severity-low); } .health-bar .seg-info { fill: var(--severity-info); } .health-bar .seg-other { fill: var(--muted); }
+.health-legend { display: flex; flex-wrap: wrap; gap: .25rem 1.2rem; margin: .2rem 0 .7rem; font-size: .8rem; color: var(--muted); }
+.swatch { display: inline-block; width: .75em; height: .75em; border-radius: 2px; margin-right: .35em; }
+.swatch-critical { background: var(--severity-critical); } .swatch-high { background: var(--severity-high); } .swatch-medium { background: var(--severity-medium); } .swatch-low { background: var(--severity-low); } .swatch-info { background: var(--severity-info); } .swatch-other { background: var(--muted); }
+.health-stats { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; font-size: .85rem; margin: 0; padding: 0; list-style: none; }
+.health-note { font-size: .8rem; color: var(--muted); margin: .6rem 0 0; }
+@media print { .pr-health { break-inside: avoid; } }
+@media (max-width: 1100px) { .columns { grid-template-columns: 1fr; } .pane + .pane { border-left: 0; border-top: 1px solid var(--border); } }
+@media (max-width: 600px) { .finding > header { display: block; } .copy-actions { margin-top: .7rem; max-width: none; } .pane { padding: 1rem; } }
+@media print { :root[data-theme] { color-scheme: light;--canvas:#e9e3d5;--surface:#f8f4e8;--code:#f0edde;--panel:#e9e6d5;--border:#d2ceba;--text:#303a30;--muted:#626653;--dim:#646856;--accent:#3e5e43;--button-text:#f5f1e4;--related:#696d50;--critical:#823f50;--high:#974a38;--medium:#7b601f;--low:#5b692d;--info:#3d6652;--severity-critical:#823f50;--severity-high:#974a38;--severity-medium:#7b601f;--severity-low:#5b692d;--severity-info:#3d6652;--graph-0:#823f50;--graph-0-text:#ffffff;--graph-1:#974a38;--graph-1-text:#ffffff;--graph-2:#7b601f;--graph-2-text:#ffffff;--graph-3:#5b692d;--graph-3-text:#ffffff;--graph-4:#3d6652;--graph-4-text:#ffffff; } @page { size: landscape; margin: 12mm; } body { background: white; font-size: 10pt; } nav, .copy-actions, .copy-field, .copy-help { display: none !important; } body > header, main, footer { padding: .5rem; } .columns { display: block; } .pane { padding: .5rem; } .pane + .pane { border-left: 0; border-top: 1px solid #aaa; } pre { overflow: visible; white-space: pre-wrap; } .source { overflow: visible; } .line { min-width: 0; } .line > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; } figure { break-inside: avoid; } h2, h3, h4 { break-after: avoid; } }
+
+.report-title { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+.theme-control { display: flex; align-items: center; gap: .6rem; font-size: .8rem; color: var(--muted); flex-shrink: 0; }
+.theme-control select { font: inherit; max-width: 100%; padding: .5rem .7rem; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); min-height: 40px; }
+button:hover { filter: brightness(.94); }
+@media (max-width: 600px) { .report-title { flex-direction: column; } .theme-control { margin-bottom: .5rem; } }
+@media print { .theme-control { display: none; } }
+</style></head><body><header><div class="report-title"><h1>Code review presentation example</h1><label class="theme-control" for="review-theme">Theme<select id="review-theme" disabled><option value="paper">Warm paper</option><option value="latte">Catppuccin Latte</option><option value="frappe" selected>Catppuccin Frappé</option><option value="macchiato">Catppuccin Macchiato</option><option value="mocha">Catppuccin Mocha</option><option value="everforest-light">Everforest light</option><option value="everforest-dark">Everforest dark</option></select></label></div><p class="report-scope">Fictional task persistence example. This is a layout demonstration, not a review of a real repository.</p><dl class="report-meta"><div><dt>Reviewed revision</dt><dd>Fictional example, no repository revision</dd></div><div><dt>Review method</dt><dd>Sample supplied findings. Real reports use any upstream review skill or user instructions.</dd></div></dl><aside class="review-limitations"><p><strong>Review limitations. </strong>All source excerpts and findings in this report are fictional. Proposed code has not been run. No project behavior or test results were verified.</p></aside><section class="pr-health" aria-labelledby="pr-health-title"><h2 id="pr-health-title">PR health</h2><svg class="health-bar" viewBox="0 0 600 16" preserveAspectRatio="none" role="img" aria-label="Findings by severity: High 1, Other labels 1"><rect class="seg-high" x="0.0" y="0" width="300.0" height="16"/><rect class="seg-other" x="300.0" y="0" width="300.0" height="16"/></svg><p class="health-legend"><span><span class="swatch swatch-high" aria-hidden="true"></span>High: 1</span><span><span class="swatch swatch-other" aria-hidden="true"></span>Other labels: 1</span></p><ul class="health-stats"><li>2 findings</li><li>1 required, 1 optional, 0 other classification</li><li>2 files in context</li><li>1 without proposed code</li><li>2 supporting diagrams</li></ul><p class="health-note">Computed only from the findings supplied above. It summarizes their counts and does not assess anything the review did not cover.</p></section><nav aria-label="Findings"><ul><li><a href="#finding-1">EXAMPLE-001: Acknowledge only after the task is persisted</a></li><li><a href="#finding-2">EXAMPLE-002: Document the intended empty-batch behavior</a></li></ul></nav></header><main><article class="finding tone-high" id="finding-1"><header><div><h2>EXAMPLE-001 · Acknowledge only after the task is persisted</h2><span class="badge severity">Severity: High</span><span class="badge">Required fix</span></div><div class="copy-actions"><button type="button" data-copy-target="finding-1-copy" data-status="finding-1-copy-status" aria-label="Copy review as Markdown for EXAMPLE-001">Copy review as Markdown</button><span class="copy-status" id="finding-1-copy-status" role="status" aria-live="polite"></span></div></header><textarea class="copy-field" id="finding-1-copy" readonly hidden aria-label="Copyable review for EXAMPLE-001">## EXAMPLE-001: Acknowledge only after the task is persisted
+
+**Severity:** High | **Classification:** Required fix
+
+**Reviewed revision:** Fictional example, no repository revision
+
+### Original code in context
+
+#### example/worker.py:31-44
+
+process and nearby decoding helper
+
+Finding lines: 41, 42
+
+Affected lines: 44
+
+```
+def decode_payload(message):
+    &quot;&quot;&quot;Decode the task before processing it.&quot;&quot;&quot;
+    return decode(message.body)
+
+
+def process(message, store):
+    &quot;&quot;&quot;Store a decoded task and acknowledge its delivery.&quot;&quot;&quot;
+    payload = decode_payload(message)
+
+    # The queue considers the delivery complete after ack.
+    message.ack()
+    store.save(payload)
+
+    return payload
+```
+
+#### example/worker.py:64-71
+
+run_once, affected caller
+
+This caller reports failures, but it does not recreate an already acknowledged queue message.
+
+Affected lines: 69, 70, 71
+
+```
+def run_once(queue, store, logger):
+    message = queue.receive()
+    if message is None:
+        return
+    try:
+        return process(message, store)
+    except PersistenceError:
+        logger.exception(&quot;Task persistence failed&quot;)
+```
+
+### Comment
+
+The message is acknowledged before persistence succeeds. If store.save raises and acknowledgement is final, the task may be removed from the queue without a stored result.
+
+### Evidence and uncertainty
+
+The fictional excerpt shows the call order. The loss scenario assumes ack is final and the queue will not redeliver acknowledged messages. Real review must verify those queue semantics.
+
+#### Current failure path
+
+Decode the message → Acknowledge removes it from the queue → Persistence fails → No queued retry remains
+
+Illustrative failure path. Assumes final acknowledgement and no independent replay mechanism. This is not a measured result.
+
+#### Proposed order
+
+Decode the message → Persist the result successfully → Acknowledge the message
+
+Proposed behavior. Redelivery after a failed acknowledgement still requires idempotent persistence.
+
+### Recommendation
+
+Persist first, then acknowledge. This changes the loss window into a possible redelivery window. Confirm that persistence is idempotent before adopting this change.
+
+### Suggested change
+
+```
+def process(message, store):
+    &quot;&quot;&quot;Store a decoded task before acknowledging its delivery.&quot;&quot;&quot;
+    payload = decode_payload(message)
+    store.save(payload)
+    message.ack()
+    return payload
+```
+
+### Verification
+
+Untested proposal. Check that a persistence failure does not acknowledge the message. Also test acknowledgement failure after persistence and confirm redelivery cannot create duplicate effects.
+
+### Review limitations
+
+All source excerpts and findings in this report are fictional. Proposed code has not been run. No project behavior or test results were verified.</textarea><div class="columns"><section class="pane"><h3>Code in context</h3><p class="code-key"><span class="key">Finding</span><span class="key related">Affected code</span></p><div class="source" id="finding-1-source-1"><div class="source-label"><p><strong>example/worker.py</strong></p><p class="context-label">process and nearby decoding helper</p><p class="context-label">Lines 31-44 of 73</p></div><div class="omitted">Lines 1-30 not shown</div><pre tabindex="0" aria-label="Code excerpt"><code><span class="line" id="finding-1-source-1-L31"><span class="ln" aria-hidden="true">31</span><span>def decode_payload(message):</span></span><span class="line" id="finding-1-source-1-L32"><span class="ln" aria-hidden="true">32</span><span>    &quot;&quot;&quot;Decode the task before processing it.&quot;&quot;&quot;</span></span><span class="line" id="finding-1-source-1-L33"><span class="ln" aria-hidden="true">33</span><span>    return decode(message.body)</span></span><span class="line" id="finding-1-source-1-L34"><span class="ln" aria-hidden="true">34</span><span> </span></span><span class="line" id="finding-1-source-1-L35"><span class="ln" aria-hidden="true">35</span><span> </span></span><span class="line" id="finding-1-source-1-L36"><span class="ln" aria-hidden="true">36</span><span>def process(message, store):</span></span><span class="line" id="finding-1-source-1-L37"><span class="ln" aria-hidden="true">37</span><span>    &quot;&quot;&quot;Store a decoded task and acknowledge its delivery.&quot;&quot;&quot;</span></span><span class="line" id="finding-1-source-1-L38"><span class="ln" aria-hidden="true">38</span><span>    payload = decode_payload(message)</span></span><span class="line" id="finding-1-source-1-L39"><span class="ln" aria-hidden="true">39</span><span> </span></span><span class="line" id="finding-1-source-1-L40"><span class="ln" aria-hidden="true">40</span><span>    # The queue considers the delivery complete after ack.</span></span><span class="line flagged" id="finding-1-source-1-L41"><a class="ln" href="#finding-1-comment" aria-label="Line 41, finding, review comment">41</a><span><mark>    message.ack()</mark></span></span><span class="line flagged" id="finding-1-source-1-L42"><a class="ln" href="#finding-1-comment" aria-label="Line 42, finding, review comment">42</a><span><mark>    store.save(payload)</mark></span></span><span class="line" id="finding-1-source-1-L43"><span class="ln" aria-hidden="true">43</span><span> </span></span><span class="line affected" id="finding-1-source-1-L44"><a class="ln" href="#finding-1-comment" aria-label="Line 44, affected code, review comment">44</a><span>    return payload</span></span></code></pre><div class="omitted">Lines 45-73 not shown</div></div><div class="source" id="finding-1-source-2"><div class="source-label"><p><strong>example/worker.py</strong></p><p class="context-label">run_once, affected caller</p><p class="context-label">Lines 64-71 of 73</p></div><div class="relationship"><p>This caller reports failures, but it does not recreate an already acknowledged queue message.</p></div><div class="omitted">Lines 1-63 not shown</div><pre tabindex="0" aria-label="Code excerpt"><code><span class="line" id="finding-1-source-2-L64"><span class="ln" aria-hidden="true">64</span><span>def run_once(queue, store, logger):</span></span><span class="line" id="finding-1-source-2-L65"><span class="ln" aria-hidden="true">65</span><span>    message = queue.receive()</span></span><span class="line" id="finding-1-source-2-L66"><span class="ln" aria-hidden="true">66</span><span>    if message is None:</span></span><span class="line" id="finding-1-source-2-L67"><span class="ln" aria-hidden="true">67</span><span>        return</span></span><span class="line" id="finding-1-source-2-L68"><span class="ln" aria-hidden="true">68</span><span>    try:</span></span><span class="line affected" id="finding-1-source-2-L69"><a class="ln" href="#finding-1-comment" aria-label="Line 69, affected code, review comment">69</a><span>        return process(message, store)</span></span><span class="line affected" id="finding-1-source-2-L70"><a class="ln" href="#finding-1-comment" aria-label="Line 70, affected code, review comment">70</a><span>    except PersistenceError:</span></span><span class="line affected" id="finding-1-source-2-L71"><a class="ln" href="#finding-1-comment" aria-label="Line 71, affected code, review comment">71</a><span>        logger.exception(&quot;Task persistence failed&quot;)</span></span></code></pre><div class="omitted">Lines 72-73 not shown</div></div></section><section class="pane" id="finding-1-comment"><h3>Review comment</h3><p>The message is acknowledged before persistence succeeds. If store.save raises and acknowledgement is final, the task may be removed from the queue without a stored result.</p><p class="meta"><a href="#finding-1-source-1-L41">example/worker.py:41</a> · <a href="#finding-1-source-1-L42">example/worker.py:42</a> · <a href="#finding-1-source-1-L44">example/worker.py:44</a> · <a href="#finding-1-source-2-L69">example/worker.py:69</a> · <a href="#finding-1-source-2-L70">example/worker.py:70</a> · <a href="#finding-1-source-2-L71">example/worker.py:71</a></p><h4>Evidence and uncertainty</h4><p>The fictional excerpt shows the call order. The loss scenario assumes ack is final and the queue will not redeliver acknowledged messages. Real review must verify those queue semantics.</p><figure><h4>Current failure path</h4><svg viewBox="0 0 360 340" role="img" aria-label="Current failure path: Decode the message → Acknowledge removes it from the queue → Persistence fails → No queued retry remains"><title>Current failure path</title><g class="gstep-0"><rect x="5" y="5" width="350" height="58" rx="4"/><text x="180" y="28" text-anchor="middle">Decode the message</text></g><path d="M180 65 v23 m-5 -5 l5 5 5 -5"/><g class="gstep-1"><rect x="5" y="95" width="350" height="58" rx="4"/><text x="180" y="118" text-anchor="middle">Acknowledge removes it from the</text><text x="180" y="135" text-anchor="middle">queue</text></g><path d="M180 155 v23 m-5 -5 l5 5 5 -5"/><g class="gstep-2"><rect x="5" y="185" width="350" height="58" rx="4"/><text x="180" y="208" text-anchor="middle">Persistence fails</text></g><path d="M180 245 v23 m-5 -5 l5 5 5 -5"/><g class="gstep-3"><rect x="5" y="275" width="350" height="58" rx="4"/><text x="180" y="298" text-anchor="middle">No queued retry remains</text></g></svg><figcaption>Illustrative failure path. Assumes final acknowledgement and no independent replay mechanism. This is not a measured result.</figcaption></figure><figure><h4>Proposed order</h4><svg viewBox="0 0 360 250" role="img" aria-label="Proposed order: Decode the message → Persist the result successfully → Acknowledge the message"><title>Proposed order</title><g class="gstep-0"><rect x="5" y="5" width="350" height="58" rx="4"/><text x="180" y="28" text-anchor="middle">Decode the message</text></g><path d="M180 65 v23 m-5 -5 l5 5 5 -5"/><g class="gstep-1"><rect x="5" y="95" width="350" height="58" rx="4"/><text x="180" y="118" text-anchor="middle">Persist the result successfully</text></g><path d="M180 155 v23 m-5 -5 l5 5 5 -5"/><g class="gstep-2"><rect x="5" y="185" width="350" height="58" rx="4"/><text x="180" y="208" text-anchor="middle">Acknowledge the message</text></g></svg><figcaption>Proposed behavior. Redelivery after a failed acknowledgement still requires idempotent persistence.</figcaption></figure></section><section class="pane"><h3>Recommendation</h3><p>Persist first, then acknowledge. This changes the loss window into a possible redelivery window. Confirm that persistence is idempotent before adopting this change.</p><h4>Proposed code</h4><pre tabindex="0" aria-label="Code excerpt"><code><span class="line"><span class="ln" aria-hidden="true">1</span><span>def process(message, store):</span></span><span class="line"><span class="ln" aria-hidden="true">2</span><span>    &quot;&quot;&quot;Store a decoded task before acknowledging its delivery.&quot;&quot;&quot;</span></span><span class="line"><span class="ln" aria-hidden="true">3</span><span>    payload = decode_payload(message)</span></span><span class="line"><span class="ln" aria-hidden="true">4</span><span>    store.save(payload)</span></span><span class="line"><span class="ln" aria-hidden="true">5</span><span>    message.ack()</span></span><span class="line"><span class="ln" aria-hidden="true">6</span><span>    return payload</span></span></code></pre><div class="status"><h4>Verification</h4><p>Untested proposal. Check that a persistence failure does not acknowledge the message. Also test acknowledgement failure after persistence and confirm redelivery cannot create duplicate effects.</p></div></section></div><noscript><p class="copy-help">Copy buttons require JavaScript. You can still select and copy the review text directly.</p></noscript></article><article class="finding tone-neutral" id="finding-2"><header><div><h2>EXAMPLE-002 · Document the intended empty-batch behavior</h2><span class="badge severity">Severity: Not supplied</span><span class="badge">Optional clarification</span></div><div class="copy-actions"><button type="button" data-copy-target="finding-2-copy" data-status="finding-2-copy-status" aria-label="Copy review as Markdown for EXAMPLE-002">Copy review as Markdown</button><span class="copy-status" id="finding-2-copy-status" role="status" aria-live="polite"></span></div></header><textarea class="copy-field" id="finding-2-copy" readonly hidden aria-label="Copyable review for EXAMPLE-002">## EXAMPLE-002: Document the intended empty-batch behavior
+
+**Severity:** Not supplied | **Classification:** Optional clarification
+
+**Reviewed revision:** Fictional example, no repository revision
+
+### Original code in context
+
+#### example/batches.py:7-16
+
+summarize_batches and average_batch_size
+
+Finding lines: 16
+
+Affected lines: 11
+
+```
+def summarize_batches(batches):
+    &quot;&quot;&quot;Build a summary for the supplied batches.&quot;&quot;&quot;
+    return {
+        &quot;count&quot;: len(batches),
+        &quot;average_size&quot;: average_batch_size(batches),
+    }
+
+
+def average_batch_size(batches):
+    return sum(map(len, batches)) / len(batches)
+```
+
+### Comment
+
+An empty list raises ZeroDivisionError. The supplied context does not establish whether an empty batch list is valid input, so this is a contract question rather than a confirmed defect.
+
+### Evidence and uncertainty
+
+Arithmetic in the fictional excerpt divides by len(batches). No caller contract or tests are supplied.
+
+### Recommendation
+
+Confirm the caller contract. If empty input is valid, choose and document its result. If not, document or validate the precondition.
+
+### Suggested change
+
+No replacement proposed until the empty-input contract is known.
+
+### Verification
+
+Not run. Once the contract is agreed, add an empty-input test alongside the normal nonempty-input case.
+
+### Review limitations
+
+All source excerpts and findings in this report are fictional. Proposed code has not been run. No project behavior or test results were verified.</textarea><div class="columns"><section class="pane"><h3>Code in context</h3><p class="code-key"><span class="key">Finding</span><span class="key related">Affected code</span></p><div class="source" id="finding-2-source-1"><div class="source-label"><p><strong>example/batches.py</strong></p><p class="context-label">summarize_batches and average_batch_size</p><p class="context-label">Lines 7-16 of 28</p></div><div class="omitted">Lines 1-6 not shown</div><pre tabindex="0" aria-label="Code excerpt"><code><span class="line" id="finding-2-source-1-L7"><span class="ln" aria-hidden="true">7</span><span>def summarize_batches(batches):</span></span><span class="line" id="finding-2-source-1-L8"><span class="ln" aria-hidden="true">8</span><span>    &quot;&quot;&quot;Build a summary for the supplied batches.&quot;&quot;&quot;</span></span><span class="line" id="finding-2-source-1-L9"><span class="ln" aria-hidden="true">9</span><span>    return {</span></span><span class="line" id="finding-2-source-1-L10"><span class="ln" aria-hidden="true">10</span><span>        &quot;count&quot;: len(batches),</span></span><span class="line affected" id="finding-2-source-1-L11"><a class="ln" href="#finding-2-comment" aria-label="Line 11, affected code, review comment">11</a><span>        &quot;average_size&quot;: average_batch_size(batches),</span></span><span class="line" id="finding-2-source-1-L12"><span class="ln" aria-hidden="true">12</span><span>    }</span></span><span class="line" id="finding-2-source-1-L13"><span class="ln" aria-hidden="true">13</span><span> </span></span><span class="line" id="finding-2-source-1-L14"><span class="ln" aria-hidden="true">14</span><span> </span></span><span class="line" id="finding-2-source-1-L15"><span class="ln" aria-hidden="true">15</span><span>def average_batch_size(batches):</span></span><span class="line flagged" id="finding-2-source-1-L16"><a class="ln" href="#finding-2-comment" aria-label="Line 16, finding, review comment">16</a><span><mark>    return sum(map(len, batches)) / len(batches)</mark></span></span></code></pre><div class="omitted">Lines 17-28 not shown</div></div></section><section class="pane" id="finding-2-comment"><h3>Review comment</h3><p>An empty list raises ZeroDivisionError. The supplied context does not establish whether an empty batch list is valid input, so this is a contract question rather than a confirmed defect.</p><p class="meta"><a href="#finding-2-source-1-L11">example/batches.py:11</a> · <a href="#finding-2-source-1-L16">example/batches.py:16</a></p><h4>Evidence and uncertainty</h4><p>Arithmetic in the fictional excerpt divides by len(batches). No caller contract or tests are supplied.</p></section><section class="pane"><h3>Recommendation</h3><p>Confirm the caller contract. If empty input is valid, choose and document its result. If not, document or validate the precondition.</p><h4>Proposed code</h4><p>No replacement proposed until the empty-input contract is known.</p><div class="status"><h4>Verification</h4><p>Not run. Once the contract is agreed, add an empty-input test alongside the normal nonempty-input case.</p></div></section></div><noscript><p class="copy-help">Copy buttons require JavaScript. You can still select and copy the review text directly.</p></noscript></article></main><footer>Proposed code is not an applied change. Verification claims belong to the review, not the HTML renderer.</footer><script>
+'use strict';
+
+const themePicker = document.getElementById('review-theme');
+if (themePicker) {
+  const validTheme = (name) => Array.from(themePicker.options).some(option => option.value === name);
+  const applyTheme = (name) => {
+    if (!validTheme(name)) return;
+    document.documentElement.dataset.theme = name;
+    themePicker.value = name;
+  };
+  themePicker.disabled = false;
+  try { const saved = localStorage.getItem('review-html-theme'); if (saved) applyTheme(saved); } catch (_) {}
+  themePicker.addEventListener('change', () => {
+    applyTheme(themePicker.value);
+    try { localStorage.setItem('review-html-theme', themePicker.value); } catch (_) {}
+  });
+}
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-copy-target]');
+  if (!button) return;
+  const field = document.getElementById(button.dataset.copyTarget);
+  const status = document.getElementById(button.dataset.status);
+  let copied = false;
+  try {
+    if (window.isSecureContext && navigator.clipboard) {
+      await navigator.clipboard.writeText(field.value);
+      copied = true;
+    }
+  } catch (_) { /* Local-file clipboard permissions vary by browser. */ }
+  if (!copied) {
+    field.hidden = false;
+    field.classList.add('copy-staging');
+    field.focus({preventScroll: true});
+    field.select();
+    try { copied = document.execCommand('copy'); } catch (_) { copied = false; }
+    field.classList.remove('copy-staging');
+  }
+  if (copied) {
+    field.hidden = true;
+    button.focus({preventScroll: true});
+    status.textContent = 'Copied the finding, recommendation, and verification notes.';
+  } else {
+    field.scrollIntoView({block: 'nearest'});
+    field.focus();
+    field.select();
+    status.textContent = 'Automatic copy is unavailable. Use Ctrl+C or Command+C on the selected text below.';
+  }
+});
+</script></body></html>

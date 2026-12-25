@@ -1,0 +1,100 @@
+{
+  "title": "Code review presentation example",
+  "scope": "Fictional task persistence example. This is a layout demonstration, not a review of a real repository.",
+  "revision": "Fictional example, no repository revision",
+  "method": "Sample supplied findings. Real reports use any upstream review skill or user instructions.",
+  "limitations": "All source excerpts and findings in this report are fictional. Proposed code has not been run. No project behavior or test results were verified.",
+  "findings": [
+    {
+      "id": "EXAMPLE-001",
+      "title": "Acknowledge only after the task is persisted",
+      "severity": "High",
+      "classification": "Required fix",
+      "excerpts": [
+        {
+          "path": "example/worker.py",
+          "start_line": 31,
+          "total_lines": 73,
+          "context_label": "process and nearby decoding helper",
+          "code": "def decode_payload(message):\n    \"\"\"Decode the task before processing it.\"\"\"\n    return decode(message.body)\n\n\ndef process(message, store):\n    \"\"\"Store a decoded task and acknowledge its delivery.\"\"\"\n    payload = decode_payload(message)\n\n    # The queue considers the delivery complete after ack.\n    message.ack()\n    store.save(payload)\n\n    return payload",
+          "highlight_lines": [
+            41,
+            42
+          ],
+          "affected_lines": [
+            44
+          ]
+        },
+        {
+          "path": "example/worker.py",
+          "start_line": 64,
+          "total_lines": 73,
+          "context_label": "run_once, affected caller",
+          "relationship": "This caller reports failures, but it does not recreate an already acknowledged queue message.",
+          "code": "def run_once(queue, store, logger):\n    message = queue.receive()\n    if message is None:\n        return\n    try:\n        return process(message, store)\n    except PersistenceError:\n        logger.exception(\"Task persistence failed\")",
+          "highlight_lines": [],
+          "affected_lines": [
+            69,
+            70,
+            71
+          ]
+        }
+      ],
+      "comment": "The message is acknowledged before persistence succeeds. If store.save raises and acknowledgement is final, the task may be removed from the queue without a stored result.",
+      "evidence": "The fictional excerpt shows the call order. The loss scenario assumes ack is final and the queue will not redeliver acknowledged messages. Real review must verify those queue semantics.",
+      "recommendation": "Persist first, then acknowledge. This changes the loss window into a possible redelivery window. Confirm that persistence is idempotent before adopting this change.",
+      "proposed_code": "def process(message, store):\n    \"\"\"Store a decoded task before acknowledging its delivery.\"\"\"\n    payload = decode_payload(message)\n    store.save(payload)\n    message.ack()\n    return payload",
+      "verification": "Untested proposal. Check that a persistence failure does not acknowledge the message. Also test acknowledgement failure after persistence and confirm redelivery cannot create duplicate effects.",
+      "diagrams": [
+        {
+          "title": "Current failure path",
+          "steps": [
+            "Decode the message",
+            "Acknowledge removes it from the queue",
+            "Persistence fails",
+            "No queued retry remains"
+          ],
+          "caption": "Illustrative failure path. Assumes final acknowledgement and no independent replay mechanism. This is not a measured result."
+        },
+        {
+          "title": "Proposed order",
+          "steps": [
+            "Decode the message",
+            "Persist the result successfully",
+            "Acknowledge the message"
+          ],
+          "caption": "Proposed behavior. Redelivery after a failed acknowledgement still requires idempotent persistence."
+        }
+      ]
+    },
+    {
+      "id": "EXAMPLE-002",
+      "title": "Document the intended empty-batch behavior",
+      "severity": "Not supplied",
+      "classification": "Optional clarification",
+      "excerpts": [
+        {
+          "path": "example/batches.py",
+          "start_line": 7,
+          "code": "def summarize_batches(batches):\n    \"\"\"Build a summary for the supplied batches.\"\"\"\n    return {\n        \"count\": len(batches),\n        \"average_size\": average_batch_size(batches),\n    }\n\n\ndef average_batch_size(batches):\n    return sum(map(len, batches)) / len(batches)",
+          "highlight_lines": [
+            16
+          ],
+          "total_lines": 28,
+          "context_label": "summarize_batches and average_batch_size",
+          "affected_lines": [
+            11
+          ]
+        }
+      ],
+      "comment": "An empty list raises ZeroDivisionError. The supplied context does not establish whether an empty batch list is valid input, so this is a contract question rather than a confirmed defect.",
+      "evidence": "Arithmetic in the fictional excerpt divides by len(batches). No caller contract or tests are supplied.",
+      "recommendation": "Confirm the caller contract. If empty input is valid, choose and document its result. If not, document or validate the precondition.",
+      "proposed_code": null,
+      "code_unavailable": "No replacement proposed until the empty-input contract is known.",
+      "verification": "Not run. Once the contract is agreed, add an empty-input test alongside the normal nonempty-input case.",
+      "diagrams": []
+    }
+  ],
+  "theme": "frappe"
+}
