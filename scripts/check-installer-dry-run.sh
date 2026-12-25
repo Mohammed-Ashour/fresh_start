@@ -135,6 +135,8 @@ ROOT="$REPO"
 expect_ok "fixture list" list
 expect_ok "fixture extension with npm dependencies" install fixture-ext --dry-run
 expect_text "Would run: npm ci --omit=dev --no-audit --no-fund (in the new copy of $PI_DIR/extensions/fixture-ext)"
+expect_ok "fixture git: pi package" install fixture-git-pkg --dry-run
+expect_text "would install"
 expect_ok "every fixture item" install all --dry-run
 ROOT="$ROOT_SAVED"
 [[ "$(cd "$REPO" && find . | LC_ALL=C sort)" == "$repo_before" ]] || { echo "FAIL: a fixture dry run changed the sandbox repository" >&2; exit 1; }

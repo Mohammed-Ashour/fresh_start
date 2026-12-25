@@ -322,6 +322,12 @@ expect_row fixture-ext "updated" "the repository change is an update"
 expect_log "npm install --omit=dev --no-audit --no-fund --no-package-lock (in .fixture-ext.tmp." "npm install runs without writing a lockfile"
 run_setup "re-run after npm install exits 0" 0 list pi-extensions
 expect_row fixture-ext "up to date" "installed dependencies do not look like local changes"
+
+# 7c. A pi package from a pinned git ref installs through pi, and pi list then shows it as set up.
+run_setup "git: pi package installs" 0 install fixture-git-pkg
+expect_log "pi install git:github.com/example/pi-fixture@v1.0.0" "the git: source is passed to pi install"
+run_setup "git: pi package re-run exits 0" 0 install fixture-git-pkg
+expect_row fixture-git-pkg "already set up" "pi list shows the git: package"
 SETUP="$ROOT/setup"
 
 # 7. Nothing was run that can change the machine outside the temporary folders.
