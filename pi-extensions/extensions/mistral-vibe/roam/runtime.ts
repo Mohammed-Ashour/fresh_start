@@ -35,7 +35,8 @@ export interface RoamRuntime {
 }
 
 export function createRoamRuntime(options: CoreOptions = {}): RoamRuntime {
-  const core = createVibeCore(ai as unknown as HostApi, { clientName: "pi-roam", clientVersion: "mistral-vibe", ...options });
+  // Roam has no provider status line: Vibe-internal steps and long waits show as thinking notes.
+  const core = createVibeCore(ai as unknown as HostApi, { clientName: "pi-roam", clientVersion: "mistral-vibe", stageNotes: true, ...options });
   const env = options.env ?? process.env;
   const toModels = () => knownModels(env).map((info) => toHostModel(info, PROVIDER_ID));
   const streamSimple = (model: unknown, context: unknown, streamOptions?: unknown) =>

@@ -4,13 +4,15 @@
 //   MISTRAL_VIBE_LIVE=1 node tests/live-smoke.mjs [--model mistral-5-0-nano] [--thinking low]
 //
 // Four one-word prompts: a cold first turn, a prewarmed first turn, a warm second turn, and a turn in
-// a new core that resumes the session from its persisted resume point (a host restart).
+// a new core that resumes the session from its persisted resume point (a host restart). Then a
+// host-tools check: Vibe is asked to read a file, the read must reach the host as a bridged tool call,
+// and Vibe's session journals must hold no `runtime_builtin` call (its own tools never ran).
 // It never writes to ~/.vibe: top-level files are copied into a private temp source home (the core
 // then stages its own home from that copy), the cwd is a temp folder, and both are removed at the
 // end. Nothing secret is printed. Not part of test.sh.
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { core, host } from "./helpers.mjs";
 
 if (process.env.MISTRAL_VIBE_LIVE !== "1") {
@@ -58,6 +60,24 @@ async function timedTurn(vibe, messages, key) {
   return { first: Math.round(first ?? NaN), total: Math.round(performance.now() - started), message: last.message };
 }
 
+/** `runtime_builtin_tool_call` records in Vibe's session journals under `dir`. */
+function countBuiltins(dir) {
+  let count = 0;
+  const walk = (path) => {
+    for (const name of readdirSync(path)) {
+      const child = join(path, name);
+      let info;
+      try { info = statSync(child); } catch { continue; }
+      if (info.isDirectory()) walk(child);
+      else if (name.endsWith(".jsonl") && relative(dir, child).includes("journal")) {
+        count += readFileSync(child, "utf8").split('"type":"runtime_builtin_tool_call"').length - 1;
+      }
+    }
+  };
+  try { walk(dir); } catch { /* no sessions */ }
+  return count;
+}
+
 const results = {};
 let transcript = [];
 let point;
@@ -96,6 +116,37 @@ try {
       if (point) vibe.pool.seed("warm", point);
       const t3 = await timedTurn(vibe, [...transcript, user("Reply with exactly one word: resumed")], "warm");
       results.resumedTurn = { firstTokenMs: t3.first, totalMs: t3.total, usage: tokens(t3.message.usage), replays: vibe.pool.stats.replays };
+    } finally { await vibe.close(); }
+  }
+  // 5. Host tools only: a file read arrives as a bridged tool call, and Vibe's own tools never ran.
+  {
+    writeFileSync(join(cwd, "note.txt"), "The secret word is PELICAN.\n");
+    const vibe = core.createVibeCore(host, { env, spare: false, persistHints: false, debug });
+    const readTool = { name: "read", description: "Read a text file. Args: path.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } };
+    const messages = [
+      { role: "system", content: "Use the host tools.", timestamp: Date.now(), toolsAdded: [readTool] },
+      user(`Read the file ${join(cwd, "note.txt")} with the read tool and reply with the secret word only.`),
+    ];
+    try {
+      let calls = [];
+      let reply = "";
+      for (let step = 0; step < 3; step++) {
+        const t = await timedTurn(vibe, messages, "tools");
+        messages.push(t.message);
+        const asked = t.message.content.filter((b) => b.type === "toolCall");
+        calls = calls.concat(asked.map((c) => c.name));
+        reply = t.message.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+        if (asked.length === 0) break;
+        for (const c of asked) {
+          let text = `Unknown tool ${c.name}`;
+          if (c.name === "read") { try { text = readFileSync(String(c.arguments.path), "utf8"); } catch (error) { text = String(error); } }
+          messages.push({ role: "toolResult", toolCallId: c.id, toolName: c.name, content: [{ type: "text", text }], isError: false, timestamp: Date.now() });
+        }
+      }
+      const builtins = countBuiltins(join(root, "cache", "sessions"));
+      results.hostTools = { bridgedCalls: calls, runtimeBuiltinCalls: builtins, answered: /PELICAN/.test(reply) };
+      if (!calls.includes("read")) throw new Error(`the read did not reach the host as a tool call: ${JSON.stringify(calls)}`);
+      if (builtins > 0) throw new Error(`Vibe ran or tried ${builtins} of its own tools (runtime_builtin)`);
     } finally { await vibe.close(); }
   }
   results.paths = turns;

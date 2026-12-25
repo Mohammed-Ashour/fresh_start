@@ -10,6 +10,7 @@
 
 import type { AcpContent } from "./acp.ts";
 import type { BridgeTool, McpContent } from "./bridge.ts";
+import { BRIDGE_NOTE } from "./profile.ts";
 import type { ImageContent, Msg, SystemMsg, TextContent, ToolResultMsg } from "./types.ts";
 
 const cache = new WeakMap<object, string>();
@@ -119,6 +120,7 @@ function resultTag(message: ToolResultMsg): string {
  * with tool calls and results kept as structured tags and images as real image blocks.
  */
 export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], render: SystemRenderer = renderSystemUpdate): void {
+  builder.text(BRIDGE_NOTE);
   if (systemPrompt.trim()) {
     builder.text(`<system_instructions>\n${systemPrompt.trim()}\n</system_instructions>\n\n`);
   }

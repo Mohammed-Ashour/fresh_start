@@ -105,3 +105,23 @@ test("follow() prewarms a configured session before the first request", async (t
   assert.deepEqual(box.events("config").map((e: { id: string; value: string }) => [e.id, e.value]), [["model", "fake-two"], ["thinking", "max"]]);
   assert.equal(box.events("sessionNew").length, 1);
 });
+
+test("Roam shows Vibe-internal steps and refused Vibe tools as thinking notes; host tools still run", async (t) => {
+  const box = sandbox(t);
+  const runtime = createRoamRuntime({ command: process.execPath, args: [agent], env: box.env, spare: false, persistHints: false });
+  box.closers.push(() => runtime.close());
+  const p = runtime.provider;
+  const ctx = (messages: Message[]) => ({ messages }) as TranscriptContext;
+  const thinking = (m: AssistantMessage) => m.content.map((b) => (b.type === "thinking" ? b.thinking : "")).join("");
+  const a = user("go SEARCH");
+  const first = await done(p.streamSimple(model as never, ctx([system, a]), { sessionId: "conv-n" }));
+  assert.match(thinking(first), /Vibe: Searching for relevant tools/);
+  const b = user("go NATIVE:read_file");
+  const second = await done(p.streamSimple(model as never, ctx([system, a, first, b]), { sessionId: "conv-n" }));
+  assert.match(thinking(second), /Vibe: refused its own tool/);
+  assert.equal(box.events("permission")[0].outcome, "reject_once");
+  const c = user("go PERMIT:codemode");
+  const third = await done(p.streamSimple(model as never, ctx([system, a, first, b, second, c]), { sessionId: "conv-n" }));
+  assert.equal(third.stopReason, "toolUse", "the bridged call reached Roam as a tool call");
+  assert.equal(box.events("permission")[1].outcome, "allow_once");
+});

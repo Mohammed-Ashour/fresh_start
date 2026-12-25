@@ -239,7 +239,7 @@ function writeBackToken(staged: string, source: string, name: string, baseline: 
   }
 }
 
-/** Child environment for a staged home: host tools only, no telemetry, no update checks, no project scan. */
+/** Child environment for a staged home: host tools only, ask approvals, no telemetry, no update checks, no project scan. */
 export function vibeEnv(base: NodeJS.ProcessEnv, home: StagedHome): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   for (const key of Object.keys(env)) if (key.toUpperCase() === "VIBE_HOME") delete env[key];
@@ -258,5 +258,10 @@ export function vibeEnv(base: NodeJS.ProcessEnv, home: StagedHome): NodeJS.Proce
     VIBE_ENABLE_SUBAGENTS: "false",
     VIBE_ENABLE_BACKGROUND_PROCESSES: "false",
     VIBE_ENABLE_CONNECTORS: "false",
+    // Never auto-approve: Vibe's own tools are denied by the agent profile in every policy, and
+    // "ask" keeps it that way should a later Vibe change that. Host tools are approved by the plugin.
+    VIBE_DEFAULT_APPROVAL_POLICY: "ask",
+    VIBE_ENABLE_AUTO_APPROVE: "false",
+    VIBE_BYPASS_TOOL_PERMISSIONS: "false",
   };
 }

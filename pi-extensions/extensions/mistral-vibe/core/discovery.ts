@@ -31,7 +31,7 @@ export interface VibeModelInfo {
 export interface CachedCatalog { at: number; source: string; models: VibeModelInfo[] }
 
 /** Vibe's value names to host levels: "none" is the host's "off". */
-function hostLevel(value: string): ThinkingLevel | undefined {
+export function hostLevel(value: string): ThinkingLevel | undefined {
   const lowered = value.toLowerCase();
   if (lowered === "none" || lowered === "off" || lowered === "disabled") return "off";
   return (THINKING_LEVELS as readonly string[]).includes(lowered) ? (lowered as ThinkingLevel) : undefined;
