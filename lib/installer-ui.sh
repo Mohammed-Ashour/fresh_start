@@ -114,8 +114,8 @@ pick_clip_v() {
 #   filter  / on either screen: typing (Space included) narrows a flat list of every item whose name,
 #           category or description contains the text. Up/Down move, Tab ticks, Backspace edits, Enter or
 #           Esc leave.
-# A number then Enter (or Space) toggles that group or item; o<n> then Enter opens group n. With fzf on
-# PATH, f opens fzf --multi over every item, unless FRESH_START_PICKER=builtin.
+# A number then Enter (or Space) toggles that group or item; o<n> then Enter opens group n. Any other key
+# drops the number. With fzf on PATH, f opens fzf --multi over every item, unless FRESH_START_PICKER=builtin.
 #
 # Keys are read one at a time (read -rsn1); arrow keys arrive as escape sequences. Bash 3.2 has no
 # fractional read timeout, so on a terminal the byte after an Esc is read by dd with a 0.1 s terminal
@@ -484,15 +484,15 @@ pick_commit() {
     fi
 }
 
-# pick_number_key: a key while a number is being typed. Returns 1 when the key should still do its own job
-# (any key but a digit, Backspace, Esc, Enter, Space or a comma applies the number first).
+# pick_number_key: a key while a number is being typed. Enter or Space applies the number, Esc drops it.
+# Any other key but a digit or Backspace drops it too and returns 1, so the key still does its own job.
 pick_number_key() {
     case "$PICK_KEY" in
         [0-9]) [[ ${#PICK_PENDING} -lt 4 ]] && PICK_PENDING="$PICK_PENDING$PICK_KEY" ;;
         BS) PICK_PENDING=${PICK_PENDING%?} ;;
         ESC) PICK_PENDING="" ;;
-        ENTER | SPACE | ,) pick_commit ;;
-        *) pick_commit; return 1 ;;
+        ENTER | SPACE) pick_commit ;;
+        *) PICK_PENDING=""; return 1 ;;
     esac
     return 0
 }
