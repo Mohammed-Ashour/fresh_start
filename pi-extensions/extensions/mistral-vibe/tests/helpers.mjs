@@ -41,9 +41,14 @@ export function sandbox(t, extraEnv = {}) {
     ...extraEnv,
   };
   delete env.MISTRAL_VIBE_DEBUG;
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cores = [];
+  // Close every core first (their processes write session logs into the sandbox), then remove it.
+  t.after(async () => {
+    await Promise.allSettled(cores.map((vibe) => vibe.close()));
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   return {
-    root, source, env, log,
+    root, source, env, log, cores,
     events(kind) {
       if (!existsSync(log)) return [];
       const all = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -58,9 +63,9 @@ export const host = {
   getCurrentSystemPrompt: ai.getCurrentSystemPrompt,
 };
 
-/** A core wired to the fake agent. `options` go to createVibeCore. */
-export function makeCore(t, box, options = {}) {
-  const vibe = core.createVibeCore(host, {
+/** A core wired to the fake agent. `options` go to createVibeCore; `hostApi` replaces the host functions. */
+export function makeCore(t, box, options = {}, hostApi = host) {
+  const vibe = core.createVibeCore(hostApi, {
     command: process.execPath,
     args: [fakeAgent],
     env: box.env,
@@ -68,6 +73,7 @@ export function makeCore(t, box, options = {}) {
     persistHints: false,
     ...options,
   });
+  box.cores.push(vibe);
   t.after(() => vibe.close());
   return vibe;
 }

@@ -82,7 +82,11 @@ test("the real ACP probe reads model choices and thinking values from the agent"
 
 test("vibe-acp is found through VIBE_ACP_BIN, then PATH, then ~/.local/bin", (t) => {
   const box = sandbox(t);
-  assert.equal(core.findVibeAcp({ VIBE_ACP_BIN: "/opt/x/vibe-acp", PATH: "" }), "/opt/x/vibe-acp");
+  // A set VIBE_ACP_BIN that does not exist is "not found", not a fallback to another binary.
+  assert.equal(core.findVibeAcp({ VIBE_ACP_BIN: join(box.root, "missing", "vibe-acp"), HOME: box.root, PATH: "" }), undefined);
+  const custom = join(box.root, "custom-vibe-acp");
+  writeFileSync(custom, "#!/bin/sh\n", { mode: 0o755 });
+  assert.equal(core.findVibeAcp({ VIBE_ACP_BIN: custom, PATH: "" }), custom);
   const bin = join(box.root, ".local", "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "vibe-acp"), "#!/bin/sh\n", { mode: 0o755 });

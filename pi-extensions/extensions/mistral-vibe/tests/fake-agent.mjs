@@ -7,10 +7,17 @@
 //   USE_TOOLS:<a>,<b>          call several tools in parallel
 //   CHAIN:<name>               call <name>, then call it again once (two parks in one prompt)
 //   CALL_TOOL:<name>           call <name> through the bridge's call_tool meta tool
+//   TOOL_WAIT:<name>           call <name>, then stream "." until cancelled
+//   RETRY_TOOL:<name>          call <name>, drop the MCP request after 150 ms (a lost park), then call it again
 //   SLOW                       stream "." every 30 ms until cancelled
 //   COMPACT                    report a Vibe compaction and wait
+//   REFUSE                     end with stopReason "refusal"
 //   anything else              thought + "reply <n>: <last line>"
-// Env: FAKE_LOG, FAKE_INIT_DELAY_MS, FAKE_NO_IMAGES=1, FAKE_SIGNED_OUT=1, FAKE_LIST_AT=prompt.
+// A tool result starting with STILL RUNNING is polled through bridge_poll_result, as Vibe does.
+// Env: FAKE_LOG, FAKE_INIT_DELAY_MS, FAKE_NO_IMAGES=1, FAKE_SIGNED_OUT=1, FAKE_LIST_AT=prompt,
+//      FAKE_CANCEL_DELAY_MS (acknowledge cancel late), FAKE_FAIL_NEW_AFTER=<n> (session/new fails after n),
+//      FAKE_NOISE=1 (non-JSON lines and replies split across writes on stdout).
+// Sessions persist under $VIBE_SESSION_LOGGING__SAVE_DIR (else $VIBE_HOME/fake-sessions), like Vibe's logs.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -18,8 +25,17 @@ import { randomUUID } from "node:crypto";
 const log = (event, data = {}) => {
   if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ pid: process.pid, event, ...data })}\n`);
 };
-const stateDir = join(process.env.VIBE_HOME ?? "/tmp", "fake-sessions");
-const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
+const stateDir = process.env.VIBE_SESSION_LOGGING__SAVE_DIR || join(process.env.VIBE_HOME ?? "/tmp", "fake-sessions");
+const send = (msg) => {
+  const line = `${JSON.stringify(msg)}\n`;
+  if (process.env.FAKE_NOISE !== "1") { process.stdout.write(line); return; }
+  // Noise first, then the message in three writes: the client must frame lines, not chunks.
+  process.stdout.write("not json at all\n\n");
+  const a = Math.floor(line.length / 3);
+  process.stdout.write(line.slice(0, a));
+  process.stdout.write(line.slice(a, 2 * a));
+  process.stdout.write(line.slice(2 * a));
+};
 const update = (sessionId, u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } });
 const sessions = new Map();
 const models = { "fake-one": ["off", "low", "high"], "fake-two": ["low", "high", "max"] };
@@ -70,7 +86,15 @@ async function list(s) {
 async function callTool(s, name, args, prompt) {
   const toolCallId = randomUUID();
   update(s.id, { sessionUpdate: "tool_call", toolCallId, title: `mcp_pi.${name}`, status: "pending" });
-  const result = await mcp(s, "tools/call", { name, arguments: args });
+  let result = await mcp(s, "tools/call", { name, arguments: args });
+  for (let i = 0; i < 20; i++) {
+    const first = result.content.filter((c) => c.type === "text").map((c) => c.text).join("");
+    const still = first.match(/^STILL RUNNING[\s\S]*?callId "?([0-9a-f-]{36})/);
+    if (!still) break;
+    log("stillRunning", { callId: still[1] });
+    update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "[waiting]" } });
+    result = await mcp(s, "tools/call", { name: "bridge_poll_result", arguments: { callId: still[1] } });
+  }
   const text = result.content.filter((c) => c.type === "text").map((c) => c.text).join("");
   const images = result.content.filter((c) => c.type === "image").length;
   log("toolResult", { session: s.id, name, text, images, isError: Boolean(result.isError) });
@@ -95,6 +119,7 @@ async function runPrompt(s, blocks, prompt) {
     }
     return { stopReason: "cancelled" };
   }
+  if (text.includes("REFUSE")) return { stopReason: "refusal" };
   if (text.includes("COMPACT")) {
     update(s.id, { sessionUpdate: "tool_call", toolCallId: "c1", title: "Compacting conversation history", status: "in_progress" });
     while (!prompt.cancelled) await new Promise((r) => setTimeout(r, 20));
@@ -105,7 +130,27 @@ async function runPrompt(s, blocks, prompt) {
     const single = text.match(/USE_TOOL:([\w-]+)/);
     const chain = text.match(/CHAIN:([\w-]+)/);
     const meta = text.match(/CALL_TOOL:([\w-]+)/);
-    if (meta) {
+    const retry = text.match(/RETRY_TOOL:([\w-]+)/);
+    const toolWait = text.match(/TOOL_WAIT:([\w-]+)/);
+    if (toolWait) {
+      await callTool(s, toolWait[1], { n: 1 }, prompt);
+      while (!prompt.cancelled) {
+        update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "." } });
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return { stopReason: "cancelled" };
+    } else if (retry) {
+      const toolCallId = randomUUID();
+      update(s.id, { sessionUpdate: "tool_call", toolCallId, title: `mcp_pi.${retry[1]}`, status: "pending" });
+      const headers = { "content-type": "application/json" };
+      for (const h of s.mcp.headers) headers[h.name] = h.value;
+      try {
+        await fetch(s.mcp.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: retry[1], arguments: { n: 1 } } }), signal: AbortSignal.timeout(150) });
+      } catch { log("mcpTimeout", { session: s.id }); }
+      update(s.id, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+      const second = await callTool(s, retry[1], { n: 2 }, prompt);
+      update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `retried:${second}` } });
+    } else if (meta) {
       const result = await callTool(s, "call_tool", { name: meta[1], arguments: { n: 5 } }, prompt);
       update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `meta-result:${result}` } });
     } else if (parallel) {
@@ -137,7 +182,7 @@ const handlers = {
   async initialize() {
     const delay = Number(process.env.FAKE_INIT_DELAY_MS ?? 0);
     if (delay) await new Promise((r) => setTimeout(r, delay));
-    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS } });
+    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS, SAVE_DIR: process.env.VIBE_SESSION_LOGGING__SAVE_DIR } });
     return {
       protocolVersion: 1,
       agentInfo: { name: "fake-vibe", version: "0.0.1" },
@@ -153,6 +198,8 @@ const handlers = {
     return { authenticated: process.env.FAKE_SIGNED_OUT !== "1" };
   },
   async "session/new"(p) {
+    globalThis.__news = (globalThis.__news ?? 0) + 1;
+    if (process.env.FAKE_FAIL_NEW_AFTER && globalThis.__news > Number(process.env.FAKE_FAIL_NEW_AFTER)) { log("sessionNewFailed"); throw new Error("session/new failed"); }
     const s = { id: randomUUID(), model: "fake-one", thinking: "high", mode: "default", history: [] };
     sessions.set(s.id, s);
     await connect(s, p.mcpServers);
@@ -182,6 +229,7 @@ const handlers = {
   },
   async "session/prompt"(p) {
     const s = sessions.get(p.sessionId);
+    if (s.current) log("overlap", { session: s.id });
     const prompt = { cancelled: false };
     s.current = prompt;
     try { return await runPrompt(s, p.prompt, prompt); } finally { s.current = undefined; }
@@ -210,7 +258,8 @@ process.stdin.on("data", (chunk) => {
     if (msg.method === "session/cancel") {
       log("cancel", { session: msg.params.sessionId });
       const s = sessions.get(msg.params.sessionId);
-      if (s?.current) s.current.cancelled = true;
+      const delay = Number(process.env.FAKE_CANCEL_DELAY_MS ?? 0);
+      if (s?.current) { const current = s.current; if (delay) setTimeout(() => { current.cancelled = true; }, delay); else current.cancelled = true; }
       continue;
     }
     if (msg.id === undefined) continue;

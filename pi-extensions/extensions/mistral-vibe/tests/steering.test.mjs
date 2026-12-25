@@ -64,12 +64,25 @@ test("follow-up mode sends steering as a second prompt in the same host call", a
   assert.match(textOf(second.message), /tool-result:42[\s\S]*reply 2/, "both outputs stream into one assistant message");
 });
 
-test("the regression check fails on the old logic (steering dropped and marked synced)", async (t) => {
-  const { box } = await steeredRun(t, { steer: "off" }, (done) => [done, user("STEER-TOKEN")]);
-  const all = received(box);
-  assert.match(all, /NEXT-TOKEN/);
-  assert.doesNotMatch(all, /STEER-TOKEN/, "the old behaviour loses the steer; the tests above would fail on it");
-});
+// The oracle check: every steering scenario above, run on the old logic ("off" drops steering after
+// tool results and still counts it as synced, exactly what pi-vibe-acp's resume path did) must lose
+// the steer, and the fixed logic must deliver it exactly once. If the fix regressed to the old
+// behaviour, these scenarios would detect it.
+const scenarios = {
+  "Pi order": (done) => [done, user("STEER-TOKEN")],
+  "Roam postTools order with a system patch": (done) => [done, { role: "system", content: "", toolsAdded: [tool("grep")], timestamp: Date.now() }, user("STEER-TOKEN")],
+  "Roam steeringMode all": (done) => [done, user("STEER-TOKEN"), user("STEER-TOKEN-2")],
+};
+for (const [name, tail] of Object.entries(scenarios)) {
+  test(`old logic loses the steer and the fix delivers it once: ${name}`, async (t) => {
+    const old = await steeredRun(t, { steer: "off" }, tail);
+    assert.doesNotMatch(received(old.box), /STEER-TOKEN/, "the old logic drops it");
+    assert.match(received(old.box), /NEXT-TOKEN/);
+    const fixed = await steeredRun(t, {}, tail);
+    const all = received(fixed.box);
+    assert.equal(all.match(/STEER-TOKEN(?!-)/g)?.length, 1, "delivered exactly once");
+  });
+}
 
 test("steering after a text-only answer (final boundary) is sent with the next prompt", async (t) => {
   const box = sandbox(t);
@@ -82,19 +95,27 @@ test("steering after a text-only answer (final boundary) is sent with the next p
   assert.match(prompts[1].text, /STEER-1[\s\S]*FOLLOW-2/);
 });
 
-test("steering survives an aborted resume: it is sent on the next call, not lost", async (t) => {
+test("steering survives an Esc while Vibe works after the tool result (abort inside the pool)", async (t) => {
   const box = sandbox(t);
-  const vibe = makeCore(t, box, { steer: "followup" });
+  const vibe = makeCore(t, box, { steer: "followup", spare: false });
   const m = model();
-  const input = user("go USE_TOOL:codemode");
+  const input = user("go TOOL_WAIT:codemode");
   const first = await call(vibe, m, [sys, input]);
   const [c] = toolCalls(first.message);
   const steer = user("STEER-LATE");
   const controller = new AbortController();
-  controller.abort();
   const events = [];
-  for await (const e of vibe.streamSimple(m, { messages: [sys, input, first.message, result(c, "7"), steer] }, { sessionId: "s1", signal: controller.signal })) events.push(e);
+  // The tool result is delivered and Vibe keeps streaming; Esc comes while the turn waits for it.
+  for await (const e of vibe.streamSimple(m, { messages: [sys, input, first.message, result(c, "7"), steer] }, { sessionId: "s1", signal: controller.signal })) {
+    events.push(e);
+    if (e.type === "text_delta") controller.abort();
+  }
   assert.equal(events.at(-1).type, "error");
-  await call(vibe, m, [sys, input, first.message, result(c, "7"), steer, user("NEXT")]);
-  assert.match(received(box), /STEER-LATE/);
+  assert.equal(events.at(-1).reason, "aborted");
+  assert.equal(box.events("toolResult").length, 1, "the abort happened after delivery, inside the pool");
+  assert.doesNotMatch(received(box), /STEER-LATE/, "follow-up steering had not been sent yet");
+  await call(vibe, m, [sys, input, first.message, result(c, "7"), steer, events.at(-1).error, user("NEXT")]);
+  assert.match(box.events("prompt").at(-1).text, /STEER-LATE[\s\S]*NEXT/, "the queued steer goes out with the next prompt");
+  assert.equal(box.events("sessionNew").length, 1);
+  assert.equal(vibe.pool.stats.replaced, 0, "the cancel settled; the session was kept");
 });
