@@ -55,7 +55,7 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 
 | Category | Includes |
 |----------|----------|
-| `core` | Homebrew, Zsh, Oh My Zsh, Powerlevel10k, Git |
+| `core` | Homebrew, Zsh, Oh My Zsh, Powerlevel10k, Git, Node.js, pi |
 | `dev-tools` | VS Code, lazygit, fzf, tmux |
 | `editor` | Zed editor, bundled settings |
 | `productivity` | Ghostty, Ghostty keybindings, Rectangle, Obsidian, Zen Browser, Bitwarden |

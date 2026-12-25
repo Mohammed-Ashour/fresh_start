@@ -110,7 +110,7 @@ category_label() {
 # Short description of a category for the picker's groups screen.
 category_summary() {
     case "$1" in
-        core) printf 'Shell, git, base tools' ;;
+        core) printf 'Shell, git, node, pi' ;;
         dev-tools) printf 'Lazygit, tmux, VS Code' ;;
         editor) printf 'Zed and its settings' ;;
         productivity) printf 'Apps for daily work' ;;
@@ -181,14 +181,24 @@ catalog_suggest() {
     done | sort -n | awk '!seen[$2]++' | head -n 3 | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $2 }'
 }
 
-# catalog_mark INDEX: selects an item and, recursively, what it requires.
+# catalog_mark INDEX: selects an item and, recursively, what it requires (see the note on installed items).
 catalog_mark() {
     local i=$1 req r
+    local satisfied=""
     [[ "${SEL[i]:-0}" == 1 ]] && return 0
     SEL[i]=1
     # shellcheck disable=SC2086  # requires is a space-separated list of names
     for req in ${C_REQUIRES[i]}; do
         r="$(catalog_index "$req")" || continue
+        [[ "${SEL[r]:-0}" == 1 ]] && continue
+        # A machine item that is already set up does not bring its requirements: pi installed through
+        # nvm needs neither the node formula nor Homebrew. Checked once, and only when a requirement is
+        # not selected yet. Pi items always bring theirs.
+        if [[ -z "$satisfied" ]]; then
+            satisfied=no
+            if ! catalog_is_pi "${C_KIND[i]}" && system_installed "$i"; then satisfied=yes; fi
+        fi
+        [[ "$satisfied" == yes ]] && return 0
         catalog_mark "$r"
     done
 }
