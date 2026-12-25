@@ -37,16 +37,19 @@ The key line at the top always lists the keys for the screen you are on. Nothing
 
 Each item shows one status:
 
-- machine items (Homebrew formulas and casks, Zed settings, Ghostty keybindings, shell setup): `installed` or `not installed`
-- pi items: `not installed`, `up to date`, `update available` (the repository copy changed and your installed copy is unedited), or `local changes` (you edited the installed copy, so it is kept until you pass `--force`)
+- machine items (Homebrew formulas and casks, Zed settings, Ghostty keybindings, shell setup, node, pi): `installed` or `not installed`. A formula counts as installed when its command is on `PATH` outside the macOS system folders (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`), so the `/usr/bin/git` stub and macOS's `/bin/zsh` do not count, while a node from nvm does.
+- copied pi items (extensions, prompts, skills, Pi Roam plugins): `not installed`, `up to date`, `update available` (the repository copy changed and your installed copy is unedited), or `local changes` (you edited the installed copy, so it is kept until you pass `--force`). Junk files never count and are never copied: `.DS_Store`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `node_modules`, and `*.pyc`. A Finder `.DS_Store` in an installed skill is therefore not a local change.
 
 Installs are idempotent. Running a command again reports `already set up` or `up to date`.
 
 ### Notes
 
 - Homebrew items need Homebrew. The `homebrew` item installs it (Apple Silicon at `/opt/homebrew`, Intel at `/usr/local`), and `brew update` runs once before the first brew install in a run.
-- Selecting an item also selects what it requires. `mini-agents` requires `pi-web-access`, and the skills list their dependencies. The plan shows them.
-- Pi items go to `PI_CODING_AGENT_DIR` (default `~/.pi/agent`) and `PI_SKILLS_DIR` (default `~/.agents/skills`). `HOME` is respected for the machine items.
+- Selecting an item also selects what it requires. Every pi extension, prompt, and package requires `pi`, which requires `node`; `mini-agents` requires `pi-web-access`, and the skills list their dependencies. The plan shows them. A machine item that is already installed does not bring its own requirements, so a `pi` installed through nvm needs neither the `node` formula nor Homebrew.
+- `pi` installs the pinned pi coding agent with `npm install -g` (the version is the catalog source). On a fresh machine `./setup install pi-extensions` installs Homebrew, node, and pi first, then copies the extensions into the agent folder.
+- A copied item whose `package.json` lists `dependencies` gets them installed in the new copy before it replaces the installed one: `npm ci --omit=dev` when a `package-lock.json` ships, otherwise `npm install --omit=dev --no-package-lock`. A failed npm run leaves the installed copy as it was. Such an item must require `node` (or `pi`); `scripts/check-repo.sh` checks this.
+- Pi packages come from npm (`npm:name@version`) or from a pinned git ref (`git:github.com/owner/repo@v1.2.3`); `pi install` does the work and `pi list` says whether one is set up.
+- Pi items go to `PI_CODING_AGENT_DIR` (default `~/.pi/agent`) and `PI_SKILLS_DIR` (default `~/.agents/skills`), and Pi Roam plugins to `PI_ROAM_PLUGINS_DIR` (default `~/.config/pi/plugins`). `HOME` is respected for the machine items.
 - `mini-agents` PR reviews need an authenticated GitHub CLI; the installer warns when `gh` is missing or signed out.
 - Local changes are never replaced without `--force`. A run lists the kept items and says how to replace them.
 - When an item fails, the items in the same run that require it are skipped, listed once with the reason, and the run exits `1`. Homebrew failing skips every brew item this way.
@@ -63,6 +66,14 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 | `cli-tools` | bat, eza, ripgrep, zellij |
 | `pi-extensions` | ask-questions, latest-model, context-usage, exit-command, permission-gate, share-local, codex-accounts, diff-review, diff-review-web, mini-agents, pi-web-access |
 | `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, mo-presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-description, pr-review-guide, pr-splitter, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-core, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
+
+## Pi Roam plugins
+
+A `pi-roam-plugin` row copies a repository folder to `~/.config/pi/plugins/<name>`, the plugin folder every Pi Roam on the machine loads. The folder is either one plugin (`plugin.json` and `README.md`) or a repository whose `package.json` lists its plugin folders in `"chord": { "plugins": [...] }`. Copies follow the same status rules as extensions, including kept local edits and `--force`. They need neither pi nor the pi agent folder. A missing `~/.config/pi/plugins` is created with mode `0700`, because Pi Roam refuses a plugin folder that others can write to.
+
+After a run that changed a plugin, `./setup` runs `pi-roam apply` once, but only when Pi Roam is running. When Pi Roam is not installed or not running, it prints a hint instead, and the run does not fail. A dry run asks `pi-roam status` only. The app does not put `pi-roam` on `PATH`, so `./setup` uses the CLI inside `/Applications/Pi Roam.app`; `PI_ROAM_BIN` points it at another one.
+
+Rows go in the `pi-roam-plugins` category, and the README needs a `pi-roam-plugins` category row that lists them (`scripts/check-repo.sh` enforces both once the first row exists).
 
 ## Pi Skills
 
@@ -222,7 +233,7 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 | Job | Runner | Checks |
 |-----|--------|--------|
 | `shell` | Ubuntu | `bash -n` and shellcheck (`-x`) on `setup`, `lib/`, and every tracked `*.sh` |
-| `installer` | macOS | `scripts/check-installer-dry-run.sh` runs help, list, and a dry run of every category and item in temporary folders. Shimmed brew, curl, sudo, chsh, git, pi and similar commands fail if called, so only read-only probes run. `scripts/check-picker.sh` drives the picker with scripted keys. `scripts/check-installer-real-run.sh` runs real installs in temporary folders: an offline Homebrew download must fail without touching `.zprofile`, a skill installs with no pi agent folder, a re-run reports up to date, and retired auto-mode is removed. Last, dry runs of the `pi-extensions` and `pi-skills` installs |
+| `installer` | macOS | `scripts/check-installer-dry-run.sh` runs help, list, and a dry run of every category and item in temporary folders. Shimmed brew, curl, sudo, chsh, git, npm, pi, pi-roam and similar commands fail if called, so only read-only probes run. `scripts/check-picker.sh` drives the picker with scripted keys. `scripts/check-installer-real-run.sh` runs real installs in temporary folders: an offline Homebrew download must fail without touching `.zprofile`, a skill installs with no pi agent folder, a re-run reports up to date, retired auto-mode is removed, and junk files never count. Both scripts also run the fixture items in `scripts/fixtures/installer/` from a sandbox copy of `setup` and `lib/`: npm dependencies (fake npm), a `git:` pi package (fake pi), and a Pi Roam plugin through install, update, kept local edits, and the `pi-roam apply` hint (fake pi-roam). Last, dry runs of the `pi-extensions` and `pi-skills` installs |
 | `extensions` | Ubuntu | Node 22, `pi` 1.7.0 and TypeScript 7.0.2 installed globally, then `pi-extensions/test.sh` with a temporary agent folder (the sandbox tests run only on macOS) |
 | `repo` | Ubuntu | catalog validation (unique names, every extension, skill, and prompt listed, requirements exist), skill front matter matches folder names, README rows match the catalog, Zed settings parse as JSONC, `zsh -n` on the Powerlevel10k config |
 
