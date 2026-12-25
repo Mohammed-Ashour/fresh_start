@@ -1,0 +1,194 @@
+/**
+ * Transcript bookkeeping and prompt rendering.
+ *
+ * The host sends the whole transcript on every call; Vibe keeps its own history. A session stores
+ * the fingerprints of the host messages Vibe already has (in host order), so a call is either a
+ * continuation (that list is a prefix of the new transcript: send only the tail) or a divergence
+ * (edit, retry, branch, compaction: rebuild). Fingerprints are cached per message object, so a
+ * long transcript is not re-hashed on every call.
+ */
+
+import type { AcpContent } from "./acp.ts";
+import type { BridgeTool, McpContent } from "./bridge.ts";
+import type { ImageContent, Msg, TextContent, ToolResultMsg } from "./types.ts";
+
+const cache = new WeakMap<object, string>();
+
+function contentKey(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((block: any) => {
+    if (block?.type === "text") return `t${block.text}`;
+    if (block?.type === "image") return `i${block.mimeType}:${String(block.data).length}:${String(block.data).slice(0, 64)}${String(block.data).slice(-64)}`;
+    if (block?.type === "toolCall") return `c${block.id}`;
+    return "";
+  }).join("\u0000");
+}
+
+/** A stable fingerprint of what a message says (timestamps, usage and thinking ignored). */
+export function fingerprint(message: Msg): string {
+  const cached = cache.get(message);
+  if (cached !== undefined) return cached;
+  let fp: string;
+  switch (message.role) {
+    case "assistant":
+      fp = `a\u0001${contentKey(message.content.filter((b) => b.type !== "thinking"))}`;
+      break;
+    case "toolResult":
+      fp = `r\u0001${message.toolCallId}\u0001${message.isError ? 1 : 0}\u0001${contentKey(message.content)}`;
+      break;
+    case "system":
+      fp = `s\u0001${contentKey(message.content)}\u0001${JSON.stringify(message.sections ?? null)}\u0001${(message.toolsAdded ?? []).map((t) => t.name).join(",")}\u0001${(message.toolsRemoved ?? []).map((t) => t.name).join(",")}`;
+      break;
+    default:
+      fp = `u\u0001${contentKey(message.content)}`;
+  }
+  cache.set(message, fp);
+  return fp;
+}
+
+/** Aborted or failed assistant replies never count for sync; their text may or may not be in Vibe's history. */
+export function ignorable(message: Msg): boolean {
+  return message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error");
+}
+
+/** True when `synced` is a prefix of `fps`. */
+export function isPrefix(synced: readonly string[], fps: readonly string[]): boolean {
+  if (synced.length > fps.length) return false;
+  for (let i = synced.length - 1; i >= 0; i--) if (synced[i] !== fps[i]) return false;
+  return true;
+}
+
+export function textOf(content: string | readonly (TextContent | ImageContent | { type: string })[]): string {
+  if (typeof content === "string") return content;
+  return content.filter((b): b is TextContent => b.type === "text").map((b) => b.text).join("\n");
+}
+
+/** Builds ACP prompt content: consecutive text is merged, images become real image blocks when allowed. */
+export class PromptBuilder {
+  readonly blocks: AcpContent[] = [];
+  private readonly images: boolean;
+  private omitted = 0;
+
+  constructor(images: boolean) {
+    this.images = images;
+  }
+
+  text(value: string): this {
+    if (!value) return this;
+    const last = this.blocks.at(-1);
+    if (last?.type === "text") last.text += value;
+    else this.blocks.push({ type: "text", text: value });
+    return this;
+  }
+
+  content(content: string | readonly (TextContent | ImageContent)[]): this {
+    if (typeof content === "string") return this.text(content);
+    for (const block of content) {
+      if (block.type === "text") this.text(block.text);
+      else if (block.type === "image") this.image(block);
+    }
+    return this;
+  }
+
+  image(image: ImageContent): this {
+    if (this.images) this.blocks.push({ type: "image", mimeType: image.mimeType, data: image.data });
+    else { this.omitted++; this.text("[image omitted: this agent does not accept images]"); }
+    return this;
+  }
+
+  get empty(): boolean {
+    return this.blocks.every((b) => b.type === "text" && !b.text.trim());
+  }
+}
+
+function toolCallsOf(message: Msg): string {
+  if (message.role !== "assistant") return "";
+  return message.content
+    .filter((b) => b.type === "toolCall")
+    .map((b: any) => `<tool_call id="${b.id}" name="${b.name}">${JSON.stringify(b.arguments ?? {})}</tool_call>`)
+    .join("\n");
+}
+
+function resultTag(message: ToolResultMsg): string {
+  return `<tool_result id="${message.toolCallId}" name="${message.toolName}"${message.isError ? ' is_error="true"' : ""}>`;
+}
+
+/**
+ * The first prompt of a rebuilt session: the host's system prompt and the conversation so far,
+ * with tool calls and results kept as structured tags and images as real image blocks.
+ */
+export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[]): void {
+  if (systemPrompt.trim()) {
+    builder.text(`<system_instructions>\n${systemPrompt.trim()}\n</system_instructions>\n\n`);
+  }
+  const history = messages.filter((m) => m.role !== "system" && !ignorable(m));
+  if (history.length > 0) {
+    builder.text("<conversation_so_far>\nThis conversation started earlier; continue it. Tool calls and results are shown as tags.\n");
+    for (const message of history) {
+      if (message.role === "user") {
+        builder.text("<user>\n").content(message.content).text("\n</user>\n");
+      } else if (message.role === "assistant") {
+        const text = textOf(message.content as TextContent[]);
+        const calls = toolCallsOf(message);
+        builder.text(`<assistant>\n${text}${text && calls ? "\n" : ""}${calls}\n</assistant>\n`);
+      } else if (message.role === "toolResult") {
+        builder.text(`${resultTag(message)}\n`).content(message.content).text("\n</tool_result>\n");
+      }
+    }
+    builder.text("</conversation_so_far>\n\n");
+  }
+  renderDelta(builder, trailing);
+}
+
+/**
+ * New host messages for a live session: user text and images as they are, tool results that no
+ * longer have a pending Vibe call as tags, and later system messages as an update note.
+ */
+export function renderDelta(builder: PromptBuilder, messages: readonly Msg[]): void {
+  for (const message of messages) {
+    if (message.role === "user") {
+      builder.content(message.content).text("\n");
+    } else if (message.role === "toolResult") {
+      builder.text(`${resultTag(message)}\n`).content(message.content).text("\n</tool_result>\n");
+    } else if (message.role === "system") {
+      const text = textOf(message.content);
+      if (text.trim()) builder.text(`<system_update>\n${text.trim()}\n</system_update>\n`);
+    }
+  }
+}
+
+export const STEER_NOTE =
+  "The user sent this while you were working. Read it now and adjust your plan before continuing.";
+
+/** Text and images appended to a tool result so Vibe sees steering at its very next step. */
+export function steeringContent(messages: readonly Msg[], images: boolean): McpContent[] {
+  const builder = new PromptBuilder(images);
+  builder.text("\n\n<user_message_sent_while_you_were_working>\n");
+  renderDelta(builder, messages);
+  builder.text(`</user_message_sent_while_you_were_working>\n${STEER_NOTE}`);
+  return builder.blocks.map((b) => (b.type === "text" ? { type: "text", text: b.text } : { type: "image", data: b.data, mimeType: b.mimeType }));
+}
+
+export function resultContent(message: ToolResultMsg): McpContent[] {
+  const out: McpContent[] = [];
+  for (const block of message.content) {
+    if (block.type === "text") out.push({ type: "text", text: block.text });
+    else if (block.type === "image") out.push({ type: "image", data: block.data, mimeType: block.mimeType });
+  }
+  if (out.length === 0) out.push({ type: "text", text: message.isError ? "(error with no output)" : "(no output)" });
+  return out;
+}
+
+/** A note telling Vibe about tools that changed since it listed them. Empty when nothing changed. */
+export function toolNote(added: readonly BridgeTool[], removed: readonly string[]): string {
+  if (added.length === 0 && removed.length === 0) return "";
+  const lines = ["<tools_changed>"];
+  if (added.length > 0) {
+    lines.push(`New tools are available. Call them through pi_call_tool with {"name": ..., "arguments": {...}}:`);
+    for (const tool of added) lines.push(`- ${tool.hostName}: ${tool.description.replace(/\s+/g, " ").slice(0, 300)}\n  schema: ${JSON.stringify(tool.inputSchema)}`);
+  }
+  if (removed.length > 0) lines.push(`These tools are no longer available; do not call them: ${removed.join(", ")}`);
+  lines.push("</tools_changed>\n");
+  return lines.join("\n");
+}

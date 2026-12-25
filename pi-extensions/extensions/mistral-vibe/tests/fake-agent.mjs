@@ -1,0 +1,220 @@
+#!/usr/bin/env node
+// A fake vibe-acp for deterministic tests. Speaks ACP v1 over stdio, connects to the plugin's MCP
+// bridge like Vibe does, and appends one JSON line per event to $FAKE_LOG.
+//
+// Prompt scripts (matched on the prompt's text):
+//   USE_TOOL:<name>            call bridge tool <name> with {"n":1}; reply "tool-result:<text>"
+//   USE_TOOLS:<a>,<b>          call several tools in parallel
+//   CHAIN:<name>               call <name>, then call it again once (two parks in one prompt)
+//   SLOW                       stream "." every 30 ms until cancelled
+//   COMPACT                    report a Vibe compaction and wait
+//   anything else              thought + "reply <n>: <last line>"
+// Env: FAKE_LOG, FAKE_INIT_DELAY_MS, FAKE_NO_IMAGES=1, FAKE_SIGNED_OUT=1, FAKE_LIST_AT=prompt.
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+
+const log = (event, data = {}) => {
+  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ pid: process.pid, event, ...data })}\n`);
+};
+const stateDir = join(process.env.VIBE_HOME ?? "/tmp", "fake-sessions");
+const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
+const update = (sessionId, u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } });
+const sessions = new Map();
+const models = { "fake-one": ["off", "low", "high"], "fake-two": ["low", "high", "max"] };
+let promptCount = 0;
+
+function configOptions(s) {
+  return [
+    { id: "model", currentValue: s.model, options: Object.keys(models).map((value) => ({ value, name: value.toUpperCase() })) },
+    { id: "thinking", currentValue: s.thinking, options: models[s.model].map((value) => ({ value, name: value })) },
+    { id: "mode", currentValue: s.mode, options: [{ value: "default" }, { value: "plan" }] },
+  ];
+}
+function persist(s) {
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(join(stateDir, `${s.id}.json`), JSON.stringify({ id: s.id, model: s.model, thinking: s.thinking, mode: s.mode, history: s.history }));
+}
+function restore(id) {
+  const file = join(stateDir, `${id}.json`);
+  if (!existsSync(file)) return undefined;
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+async function mcp(s, method, params) {
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  for (const h of s.mcp.headers) headers[h.name] = h.value;
+  if (s.mcp.session) headers["mcp-session-id"] = s.mcp.session;
+  const res = await fetch(s.mcp.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: randomUUID(), method, params }) });
+  const sid = res.headers.get("mcp-session-id");
+  if (sid) s.mcp.session = sid;
+  if (res.status === 202) return undefined;
+  const body = await res.json();
+  if (body.error) throw new Error(body.error.message);
+  return body.result;
+}
+async function connect(s, servers) {
+  const server = (servers ?? []).find((x) => x.name === "pi");
+  if (!server) return;
+  s.mcp = { url: server.url, headers: server.headers ?? [] };
+  await mcp(s, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } });
+  if (process.env.FAKE_LIST_AT !== "prompt") await list(s);
+}
+async function list(s) {
+  const result = await mcp(s, "tools/list", {});
+  s.tools = result.tools.map((t) => t.name);
+  log("listed", { session: s.id, tools: s.tools });
+}
+
+async function callTool(s, name, args, prompt) {
+  const toolCallId = randomUUID();
+  update(s.id, { sessionUpdate: "tool_call", toolCallId, title: `mcp_pi.${name}`, status: "pending" });
+  const result = await mcp(s, "tools/call", { name, arguments: args });
+  const text = result.content.filter((c) => c.type === "text").map((c) => c.text).join("");
+  const images = result.content.filter((c) => c.type === "image").length;
+  log("toolResult", { session: s.id, name, text, images, isError: Boolean(result.isError) });
+  update(s.id, { sessionUpdate: "tool_call_update", toolCallId, status: result.isError ? "failed" : "completed" });
+  s.history.push({ tool: name, text });
+  if (prompt.cancelled) throw Object.assign(new Error("cancelled"), { cancelled: true });
+  return text;
+}
+
+async function runPrompt(s, blocks, prompt) {
+  const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("");
+  const images = blocks.filter((b) => b.type === "image").length;
+  promptCount++;
+  log("prompt", { session: s.id, text, images, model: s.model, thinking: s.thinking, mode: s.mode });
+  s.history.push({ user: text });
+  if (process.env.FAKE_LIST_AT === "prompt" && s.mcp && !s.tools) await list(s);
+  const usage = (n) => update(s.id, { sessionUpdate: "usage_update", used: 100 * n, size: 1000, fieldMeta: { promptTokens: 100 * n, completionTokens: 10 * n, cachedTokens: 40 * n } });
+  if (text.includes("SLOW")) {
+    while (!prompt.cancelled) {
+      update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "." } });
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    return { stopReason: "cancelled" };
+  }
+  if (text.includes("COMPACT")) {
+    update(s.id, { sessionUpdate: "tool_call", toolCallId: "c1", title: "Compacting conversation history", status: "in_progress" });
+    while (!prompt.cancelled) await new Promise((r) => setTimeout(r, 20));
+    return { stopReason: "cancelled" };
+  }
+  try {
+    const parallel = text.match(/USE_TOOLS:([\w,-]+)/);
+    const single = text.match(/USE_TOOL:([\w-]+)/);
+    const chain = text.match(/CHAIN:([\w-]+)/);
+    if (parallel) {
+      const results = await Promise.all(parallel[1].split(",").map((name) => callTool(s, name, { n: 1 }, prompt)));
+      update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `tool-results:${results.join("|")}` } });
+    } else if (chain) {
+      const first = await callTool(s, chain[1], { n: 1 }, prompt);
+      const second = await callTool(s, chain[1], { n: 2 }, prompt);
+      update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `chain:${first}|${second}` } });
+    } else if (single) {
+      const result = await callTool(s, single[1], { n: 1 }, prompt);
+      update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `tool-result:${result}` } });
+    } else {
+      update(s.id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking about it" } });
+      const last = text.trim().split("\n").filter(Boolean).at(-1) ?? "";
+      update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `reply ${promptCount}: ${last}` } });
+    }
+  } catch (error) {
+    if (error.cancelled || prompt.cancelled) return { stopReason: "cancelled" };
+    throw error;
+  }
+  usage(promptCount);
+  persist(s);
+  if (prompt.cancelled) return { stopReason: "cancelled" };
+  return { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10, cachedReadTokens: 40 } };
+}
+
+const handlers = {
+  async initialize() {
+    const delay = Number(process.env.FAKE_INIT_DELAY_MS ?? 0);
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS } });
+    return {
+      protocolVersion: 1,
+      agentInfo: { name: "fake-vibe", version: "0.0.1" },
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: { image: process.env.FAKE_NO_IMAGES !== "1", embeddedContext: true },
+        sessionCapabilities: { fork: {}, resume: {}, close: {} },
+      },
+    };
+  },
+  async "_auth/status"() {
+    return { authenticated: process.env.FAKE_SIGNED_OUT !== "1" };
+  },
+  async "session/new"(p) {
+    const s = { id: randomUUID(), model: "fake-one", thinking: "high", mode: "default", history: [] };
+    sessions.set(s.id, s);
+    await connect(s, p.mcpServers);
+    log("sessionNew", { session: s.id });
+    persist(s);
+    return { sessionId: s.id, configOptions: configOptions(s) };
+  },
+  async "session/resume"(p) { return reopen(p, "sessionResume"); },
+  async "session/load"(p) { return reopen(p, "sessionLoad"); },
+  async "session/fork"(p) {
+    const old = sessions.get(p.sessionId) ?? restore(p.sessionId);
+    if (!old) throw Object.assign(new Error("not found"), { code: -32002 });
+    const s = { ...old, id: randomUUID(), history: [...old.history] };
+    sessions.set(s.id, s);
+    await connect(s, p.mcpServers);
+    log("sessionFork", { from: p.sessionId, session: s.id, history: s.history.length });
+    persist(s);
+    return { sessionId: s.id, configOptions: configOptions(s) };
+  },
+  async "session/close"(p) { sessions.delete(p.sessionId); log("sessionClose", { session: p.sessionId }); return {}; },
+  async "session/set_config_option"(p) {
+    const s = sessions.get(p.sessionId);
+    if (p.configId === "model") { s.model = p.value; if (!models[s.model].includes(s.thinking)) s.thinking = models[s.model][0]; }
+    else s[p.configId] = p.value;
+    log("config", { session: s.id, id: p.configId, value: p.value });
+    return { configOptions: configOptions(s) };
+  },
+  async "session/prompt"(p) {
+    const s = sessions.get(p.sessionId);
+    const prompt = { cancelled: false };
+    s.current = prompt;
+    try { return await runPrompt(s, p.prompt, prompt); } finally { s.current = undefined; }
+  },
+};
+
+async function reopen(p, event) {
+  const saved = sessions.get(p.sessionId) ?? restore(p.sessionId);
+  if (!saved) throw Object.assign(new Error("session not found"), { code: -32002 });
+  const s = { ...saved, history: [...saved.history] };
+  sessions.set(s.id, s);
+  await connect(s, p.mcpServers);
+  log(event, { session: s.id, history: s.history.length });
+  return { configOptions: configOptions(s) };
+}
+
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let i;
+  while ((i = buffer.indexOf("\n")) >= 0) {
+    const line = buffer.slice(0, i); buffer = buffer.slice(i + 1);
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "session/cancel") {
+      log("cancel", { session: msg.params.sessionId });
+      const s = sessions.get(msg.params.sessionId);
+      if (s?.current) s.current.cancelled = true;
+      continue;
+    }
+    if (msg.id === undefined) continue;
+    const handler = handlers[msg.method];
+    if (!handler) { send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `no ${msg.method}` } }); continue; }
+    handler(msg.params ?? {}).then(
+      (result) => send({ jsonrpc: "2.0", id: msg.id, result }),
+      (error) => send({ jsonrpc: "2.0", id: msg.id, error: { code: error.code ?? -32603, message: error.message } }),
+    );
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+process.on("SIGTERM", () => process.exit(0));
