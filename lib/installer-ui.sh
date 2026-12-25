@@ -402,13 +402,26 @@ pick_read_escape() {
 # pick_read_key: sets PICK_KEY to UP DOWN LEFT RIGHT HOME END PGUP PGDN ESC ENTER SPACE TAB BS or the
 # character typed. Returns 1 at the end of input, 2 when a terminal sends nothing for a second.
 pick_read_key() {
-    local c=""
+    local c="" start
     PICK_KEY=""
     if [[ -n "$PICK_PUSHBACK" ]]; then
         c=$PICK_PUSHBACK
         PICK_PUSHBACK=""
     elif [[ "$PICK_TTY" == 1 ]]; then
-        IFS= read -rsn1 -d '' -t 1 c || { [[ -n "$c" ]] || return 2; }
+        # Bash 3.2's read returns 1 both on its timeout and at the end of input (a terminal that hung up
+        # while SIGHUP is ignored). A timeout takes a second; an end of input returns at once, so three
+        # empty reads in a row that took no time mean the terminal is gone.
+        start=$SECONDS
+        if ! IFS= read -rsn1 -d '' -t 1 c && [[ -z "$c" ]]; then
+            if [[ $SECONDS == "$start" ]]; then
+                PICK_EOF=$((PICK_EOF + 1))
+                [[ $PICK_EOF -ge 3 ]] && return 1
+            else
+                PICK_EOF=0
+            fi
+            return 2
+        fi
+        PICK_EOF=0
     else
         IFS= read -rsn1 -d '' c || return 1
     fi
@@ -756,6 +769,7 @@ ui_pick() {
     PICK_MATCH=()
     PICK_WINCH=0
     PICK_TTY=0
+    PICK_EOF=0
     PICK_DRAWING=0
     PICK_STOPPING=0
     PICK_ERR_FILE=""
