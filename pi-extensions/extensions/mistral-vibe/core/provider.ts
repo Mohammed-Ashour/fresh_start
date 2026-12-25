@@ -48,8 +48,18 @@ function debugSink(env: NodeJS.ProcessEnv): ((event: string, data?: Record<strin
   const file = env.MISTRAL_VIBE_DEBUG?.trim();
   if (!file) return undefined;
   return (event, data) => {
-    try { appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), event, ...data })}\n`); } catch { /* ignore */ }
+    try { appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), event, ...data })}\n`, { mode: 0o600 }); } catch { /* ignore */ }
   };
+}
+
+/** One cleanup registration per process: a new core (Pi's /new, /resume, reload) replaces the old one's. */
+const CLEANUP_SLOT = Symbol.for("mistral-vibe.session-cleanup");
+type CleanupSlot = { pools: Set<VibePool>; registered?: boolean };
+
+/** ACP stop reasons to host stop reasons. A refusal is an error the user should see. */
+export function hostStopReason(stopReason: string): "stop" | "length" {
+  if (stopReason === "refusal") throw new Error("Mistral Vibe refused to continue this request.");
+  return stopReason === "max_tokens" ? "length" : "stop";
 }
 
 function systemPromptOf(host: HostApi, messages: readonly Msg[]): string {
@@ -65,6 +75,7 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
   const pool = new VibePool({
     ...options,
     debug: options.debug ?? debugSink(env),
+    renderSystem: options.renderSystem ?? (host.renderSystemMessageUpdate ? (message) => host.renderSystemMessageUpdate!(message) : undefined),
     // Stage Vibe's compaction threshold at its maximum for every known model, so the host compacts first.
     compactThresholds: options.compactThresholds ?? (() => knownModels(env)
       .map((m) => [m.id, maxCompactThreshold(m.contextWindow)] as const)
@@ -73,9 +84,22 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
   const mode = options.mode ?? (env.MISTRAL_VIBE_MODE?.trim() || undefined);
   let lastHints = "";
 
-  host.registerSessionResourceCleanup?.((sessionId) => {
-    if (sessionId) void pool.release(sessionId);
-  });
+  // Pi and Roam call this when a session is disposed. Registered once per host module and pointed at
+  // the live cores, so callbacks over closed pools do not pile up across /new, /resume and reloads.
+  const slots = globalThis as unknown as Record<symbol, WeakMap<object, CleanupSlot> | undefined>;
+  const registry = (slots[CLEANUP_SLOT] ??= new WeakMap());
+  const hostKey = (host.registerSessionResourceCleanup ?? host) as object;
+  let slot = registry.get(hostKey);
+  if (!slot) { slot = { pools: new Set() }; registry.set(hostKey, slot); }
+  slot.pools.add(pool);
+  if (!slot.registered && host.registerSessionResourceCleanup) {
+    slot.registered = true;
+    const target = slot;
+    host.registerSessionResourceCleanup((sessionId) => {
+      if (!sessionId) return;
+      for (const live of target.pools) if (live.knows(sessionId)) void live.release(sessionId).catch(() => undefined);
+    });
+  }
 
   const remember = (model: string, thinking: string | undefined, tools: readonly BridgeTool[], raw: readonly ToolDef[]) => {
     if (options.persistHints === false) return;
@@ -139,10 +163,11 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
       const rawTools = host.getCurrentTools(messages);
       const tools = projectTools(rawTools);
       const thinking = resolveThinking(model, streamOptions.reasoning);
+      const oneShot = streamOptions.cacheRetention === "none";
       const key = streamOptions.sessionId ?? options.defaultKey?.() ?? "default";
       stream.push({ type: "start", partial: output });
       const result = await pool.turn({
-        key, messages, model: model.id, thinking, mode, tools, systemPrompt: systemPromptOf(host, messages), signal: streamOptions.signal,
+        key, messages, model: model.id, thinking, mode, tools, systemPrompt: systemPromptOf(host, messages), signal: streamOptions.signal, oneShot,
         onText: (delta) => append("text", delta),
         onThinking: (delta) => append("thinking", delta),
         onStage: (next, detail) => setStage(next, detail),
@@ -163,10 +188,10 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
         }
         output.stopReason = "toolUse";
       } else {
-        output.stopReason = result.stopReason === "max_tokens" ? "length" : "stop";
+        output.stopReason = hostStopReason(result.stopReason);
       }
       result.commit(fingerprint(output));
-      remember(model.id, thinking, tools, rawTools);
+      if (!oneShot) remember(model.id, thinking, tools, rawTools);
       stream.push({ type: "done", reason: output.stopReason, message: output });
     };
 
@@ -195,6 +220,9 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
         ...(input.key ? { key: input.key } : {}),
       });
     },
-    close: () => pool.close(),
+    close: async () => {
+      slot?.pools.delete(pool);
+      await pool.close();
+    },
   };
 }

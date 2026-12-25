@@ -73,6 +73,8 @@ export interface StreamOptionsLike {
   signal?: AbortSignal;
   sessionId?: string;
   reasoning?: ThinkingLevel;
+  /** "none" marks a one-off call (Pi's compaction and branch summaries): no process is kept for it. */
+  cacheRetention?: string;
 }
 
 /** The host's assistant-message event stream: push events, then end. Also async-iterable. */
@@ -89,6 +91,9 @@ export interface HostApi {
   createAssistantMessageEventStream(): EventStreamLike;
   getCurrentTools(messages: readonly { role: string }[]): readonly ToolDef[];
   getCurrentSystemPrompt?(messages: readonly { role: string }[]): string;
+  /** pi-ai's renderer for mid-conversation system messages (content plus prompt section changes). */
+  renderSystemMessageUpdate?(message: SystemMsg): string;
+  /** Returns an unregister function (pi-ai 1.7+). */
   registerSessionResourceCleanup?(cleanup: (sessionId?: string) => void): unknown;
 }
 

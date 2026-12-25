@@ -94,7 +94,7 @@ export class AcpConnection {
   exited = false;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
-  private buffer = "";
+  private parts: string[] = [];
   private stderr = "";
   private exitPromise: Promise<void> | undefined;
 
@@ -141,7 +141,13 @@ export class AcpConnection {
         this.options.onExit?.(code, signal, this.stderr);
         resolve();
       };
-      child.on("exit", finish);
+      // "close" fires after stdout has drained, so a reply still in the pipe is not lost. A grandchild
+      // holding the pipe open must not keep us waiting forever, hence the fallback after "exit".
+      child.on("close", finish);
+      child.on("exit", (code, signal) => {
+        const fallback = setTimeout(() => finish(code, signal), 1000);
+        (fallback as { unref?: () => void }).unref?.();
+      });
       child.on("error", (error) => {
         this.stderr = (this.stderr + String(error.message)).slice(-STDERR_TAIL);
         finish(null, null);
@@ -187,12 +193,12 @@ export class AcpConnection {
     this.write({ jsonrpc: "2.0", method, params });
   }
 
-  async initialize(clientInfo: { name: string; version: string }, signal?: AbortSignal): Promise<AcpInit> {
+  async initialize(clientInfo: { name: string; version: string }, signal?: AbortSignal, timeoutMs?: number): Promise<AcpInit> {
     this.init = await this.request<AcpInit>("initialize", {
       protocolVersion: 1,
       clientCapabilities: {},
       clientInfo: { ...clientInfo, title: "Pi" },
-    }, { signal });
+    }, { signal, ...(timeoutMs ? { timeoutMs } : {}) });
     return this.init;
   }
 
@@ -229,11 +235,20 @@ export class AcpConnection {
   }
 
   private onData(chunk: string): void {
-    this.buffer += chunk;
-    let index: number;
-    while ((index = this.buffer.indexOf("\n")) >= 0) {
-      const line = this.buffer.slice(0, index).trim();
-      this.buffer = this.buffer.slice(index + 1);
+    // Linear framing: a long line arriving in many chunks is scanned once, not once per chunk.
+    let newline = chunk.indexOf("\n");
+    if (newline < 0) {
+      this.parts.push(chunk);
+      return;
+    }
+    let start = 0;
+    while (newline >= 0) {
+      const head = chunk.slice(start, newline);
+      const raw = this.parts.length > 0 ? this.parts.join("") + head : head;
+      this.parts = [];
+      start = newline + 1;
+      newline = chunk.indexOf("\n", start);
+      const line = raw.trim();
       if (!line) continue;
       let message: any;
       try {
@@ -243,6 +258,7 @@ export class AcpConnection {
       }
       this.dispatch(message);
     }
+    if (start < chunk.length) this.parts.push(chunk.slice(start));
   }
 
   private dispatch(message: any): void {

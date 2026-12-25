@@ -10,7 +10,7 @@
 
 import type { AcpContent } from "./acp.ts";
 import type { BridgeTool, McpContent } from "./bridge.ts";
-import type { ImageContent, Msg, TextContent, ToolResultMsg } from "./types.ts";
+import type { ImageContent, Msg, SystemMsg, TextContent, ToolResultMsg } from "./types.ts";
 
 const cache = new WeakMap<object, string>();
 
@@ -118,7 +118,7 @@ function resultTag(message: ToolResultMsg): string {
  * The first prompt of a rebuilt session: the host's system prompt and the conversation so far,
  * with tool calls and results kept as structured tags and images as real image blocks.
  */
-export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[]): void {
+export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], render: SystemRenderer = renderSystemUpdate): void {
   if (systemPrompt.trim()) {
     builder.text(`<system_instructions>\n${systemPrompt.trim()}\n</system_instructions>\n\n`);
   }
@@ -138,22 +138,45 @@ export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], s
     }
     builder.text("</conversation_so_far>\n\n");
   }
-  renderDelta(builder, trailing);
+  renderDelta(builder, trailing, render);
+}
+
+/** Renders a mid-conversation system message (content plus changed or removed prompt sections). */
+export type SystemRenderer = (message: SystemMsg) => string;
+
+/**
+ * The fallback for hosts without pi-ai's `renderSystemMessageUpdate` (same output). Pi patches the
+ * prompt with `{content: "", sections: {...}}` on model, tool, skill and context changes, so the
+ * sections must be rendered, not just the content.
+ */
+export const renderSystemUpdate: SystemRenderer = (message) => {
+  const parts: string[] = [];
+  const text = textOf(message.content);
+  if (text.length > 0) parts.push(text);
+  for (const [name, value] of Object.entries(message.sections ?? {})) {
+    parts.push(value === null ? `Removed system prompt section "${name}".` : `Updated system prompt section "${name}":\n\n${value}`);
+  }
+  return parts.join("\n\n");
+};
+
+/** True when a message has something to tell Vibe (a system message may be only tool bookkeeping). */
+export function hasContent(message: Msg, render: SystemRenderer = renderSystemUpdate): boolean {
+  return message.role !== "system" || render(message).trim().length > 0;
 }
 
 /**
  * New host messages for a live session: user text and images as they are, tool results that no
  * longer have a pending Vibe call as tags, and later system messages as an update note.
  */
-export function renderDelta(builder: PromptBuilder, messages: readonly Msg[]): void {
+export function renderDelta(builder: PromptBuilder, messages: readonly Msg[], render: SystemRenderer = renderSystemUpdate): void {
   for (const message of messages) {
     if (message.role === "user") {
       builder.content(message.content).text("\n");
     } else if (message.role === "toolResult") {
       builder.text(`${resultTag(message)}\n`).content(message.content).text("\n</tool_result>\n");
     } else if (message.role === "system") {
-      const text = textOf(message.content);
-      if (text.trim()) builder.text(`<system_update>\n${text.trim()}\n</system_update>\n`);
+      const text = render(message).trim();
+      if (text) builder.text(`<system_update>\n${text}\n</system_update>\n`);
     }
   }
 }
@@ -162,11 +185,17 @@ export const STEER_NOTE =
   "The user sent this while you were working. Read it now and adjust your plan before continuing.";
 
 /** Text and images appended to a tool result so Vibe sees steering at its very next step. */
-export function steeringContent(messages: readonly Msg[], images: boolean): McpContent[] {
+export function steeringContent(messages: readonly Msg[], images: boolean, render: SystemRenderer = renderSystemUpdate): McpContent[] {
   const builder = new PromptBuilder(images);
-  builder.text("\n\n<user_message_sent_while_you_were_working>\n");
-  renderDelta(builder, messages);
-  builder.text(`</user_message_sent_while_you_were_working>\n${STEER_NOTE}`);
+  if (messages.every((m) => m.role === "system")) {
+    // Only a system prompt update arrived (a model or tool change): no user framing.
+    builder.text("\n\n");
+    renderDelta(builder, messages, render);
+  } else {
+    builder.text("\n\n<user_message_sent_while_you_were_working>\n");
+    renderDelta(builder, messages, render);
+    builder.text(`</user_message_sent_while_you_were_working>\n${STEER_NOTE}`);
+  }
   return builder.blocks.map((b) => (b.type === "text" ? { type: "text", text: b.text } : { type: "image", data: b.data, mimeType: b.mimeType }));
 }
 

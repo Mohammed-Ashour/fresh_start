@@ -2,8 +2,9 @@
  * Finding vibe-acp, staging a private VIBE_HOME, and the child environment.
  *
  * Vibe writes model and thinking changes back into `$VIBE_HOME/config.toml`, so the plugin never
- * runs it against the user's home directly. One staged home is shared by every process of a pool
- * (so `session/load` and `session/fork` can read each other's session logs) and removed on close.
+ * runs it against the user's home directly. One staged home is shared by every process of a pool and
+ * removed on close. Vibe's session logs go to a persistent folder in the plugin's cache (pruned after
+ * 30 days), so `session/resume|load|fork` work across processes and host restarts.
  * Refreshed OAuth tokens are written back to the source home, as pi-vibe-acp does (MIT, Juan
  * Benjumea; see ../NOTICE), so a token rotation does not log the user out.
  */
@@ -11,7 +12,7 @@
 import { execFileSync } from "node:child_process";
 import {
   accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
-  renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -43,7 +44,14 @@ function executable(path: string): boolean {
 /** `VIBE_ACP_BIN`, then `vibe-acp` on PATH, then `~/.local/bin/vibe-acp`. Undefined when none exists. */
 export function findVibeAcp(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const override = env.VIBE_ACP_BIN?.trim();
-  if (override) return override;
+  if (override) {
+    // A set but missing or non-executable path is "not found", never silently replaced by another binary.
+    if (override.includes("/")) return executable(override) ? override : undefined;
+    for (const dir of (env.PATH ?? "").split(delimiter)) {
+      if (dir && executable(join(dir, override))) return join(dir, override);
+    }
+    return undefined;
+  }
   for (const dir of (env.PATH ?? "").split(delimiter)) {
     if (!dir) continue;
     const candidate = join(dir, "vibe-acp");
@@ -67,11 +75,17 @@ export function cacheDir(env: NodeJS.ProcessEnv = process.env): string {
 export interface StagedHome {
   readonly path: string;
   readonly agentDir: string;
+  /** Where Vibe keeps session logs. Outside the temp home, so `session/resume` works across host restarts. */
+  readonly sessionsDir?: string;
   dispose(): void;
 }
 
 export interface StageOptions {
   sourceHome?: string;
+  /** Persistent folder for Vibe's session logs (created 0700). Without it they live and die with the staged home. */
+  sessionsDir?: string;
+  /** Session logs older than this are pruned at staging. Default 30 days. */
+  sessionsMaxAgeMs?: number;
   /** `[model alias, auto_compact_threshold]` pairs, so the host compacts before Vibe does. */
   compactThresholds?: readonly (readonly [string, number])[];
 }
@@ -100,10 +114,67 @@ export function removeTree(path: string): void {
   }
 }
 
+/** Temp folder names carry the owner's pid, so a later start can sweep what a killed host left behind. */
+export const TEMP_PREFIX = "mistral-vibe-";
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/**
+ * Remove staged homes (they hold OAuth token copies) and cwd folders whose owning process is gone.
+ * Folders from before the pid naming are removed once they are a day old.
+ */
+export function sweepStaleTemp(dir: string = tmpdir(), now = Date.now()): number {
+  let removed = 0;
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return 0; }
+  for (const name of names) {
+    const match = /^mistral-vibe-(?:home|cwd)-(?:(\d+)-)?/.exec(name);
+    if (!match) continue;
+    const path = join(dir, name);
+    let stale: boolean;
+    if (match[1]) {
+      const pid = Number(match[1]);
+      stale = pid !== process.pid && !alive(pid);
+    } else {
+      try { stale = now - statSync(path).mtimeMs > 24 * 60 * 60 * 1000; } catch { stale = false; }
+    }
+    if (stale) { removeTree(path); removed++; }
+  }
+  return removed;
+}
+
+/** A private temp folder named `mistral-vibe-<kind>-<pid>-XXXXXX`, mode 0700. */
+export function makeTempDir(kind: "home" | "cwd"): string {
+  const path = mkdtempSync(join(tmpdir(), `${TEMP_PREFIX}${kind}-${process.pid}-`));
+  tryChmod(path, 0o700);
+  return path;
+}
+
+function pruneSessions(dir: string, maxAgeMs: number): void {
+  const cutoff = Date.now() - maxAgeMs;
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const path = join(dir, name);
+    try { if (statSync(path).mtimeMs < cutoff) removeTree(path); } catch { /* raced */ }
+  }
+}
+
 export function stageHome(options: StageOptions = {}): StagedHome {
   const source = options.sourceHome ?? resolveVibeHome();
-  const path = mkdtempSync(join(tmpdir(), "mistral-vibe-home-"));
-  tryChmod(path, 0o700);
+  const path = makeTempDir("home");
+  if (options.sessionsDir) {
+    mkdirSync(options.sessionsDir, { recursive: true, mode: 0o700 });
+    tryChmod(options.sessionsDir, 0o700);
+    pruneSessions(options.sessionsDir, options.sessionsMaxAgeMs ?? 30 * 24 * 60 * 60 * 1000);
+  }
   const baselines = new Map<string, Buffer>();
   try {
     if (existsSync(source)) {
@@ -139,6 +210,7 @@ export function stageHome(options: StageOptions = {}): StagedHome {
     return {
       path,
       agentDir,
+      ...(options.sessionsDir ? { sessionsDir: options.sessionsDir } : {}),
       dispose() {
         if (disposed) return;
         disposed = true;
@@ -180,6 +252,7 @@ export function vibeEnv(base: NodeJS.ProcessEnv, home: StagedHome): NodeJS.Proce
     VIBE_ENABLE_AUTO_UPDATE: "false",
     VIBE_ENABLE_TELEMETRY: "false",
     VIBE_SESSION_LOGGING__GENERATE_TITLES: "false",
+    ...(home.sessionsDir ? { VIBE_SESSION_LOGGING__SAVE_DIR: home.sessionsDir } : {}),
     VIBE_INCLUDE_PROJECT_CONTEXT: "false",
     VIBE_INCLUDE_COMMIT_SIGNATURE: "false",
     VIBE_ENABLE_SUBAGENTS: "false",

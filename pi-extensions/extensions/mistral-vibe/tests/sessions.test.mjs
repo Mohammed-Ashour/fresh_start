@@ -4,6 +4,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { call, collect, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
 
+const until = async (check, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
 async function abortAfterFirstDelta(vibe, m, messages) {
   const controller = new AbortController();
   const events = [];
@@ -23,7 +31,7 @@ test("Esc during a reply cancels the ACP prompt and keeps the session", async (t
   const last = events.at(-1);
   assert.equal(last.type, "error");
   assert.equal(last.reason, "aborted");
-  assert.equal(box.events("cancel").length, 1);
+  await until(() => box.events("cancel").length === 1);
   // Pi keeps the aborted reply in the transcript; it must not count as a divergence.
   const next = await call(vibe, m, [a, last.error, user("try again")]);
   assert.match(textOf(next.message), /try again/);
@@ -37,7 +45,15 @@ test("Esc during a host tool (no tool result) keeps the session too", async (t) 
   const box = sandbox(t);
   const vibe = makeCore(t, box, { spare: false });
   const m = model();
-  const sys = system("sys", [tool("bash")]);
+  const until = async (check, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+const sys = system("sys", [tool("bash")]);
   const input = user("USE_TOOL:bash");
   const parked = await call(vibe, m, [sys, input]);
   assert.equal(parked.message.stopReason, "toolUse");

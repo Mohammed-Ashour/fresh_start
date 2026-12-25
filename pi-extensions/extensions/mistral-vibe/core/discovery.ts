@@ -8,11 +8,9 @@
  */
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AcpConnection, type AcpConfigOption } from "./acp.ts";
-import { cacheDir, findVibeAcp, removeTree, resolveVibeHome, stageHome, vibeEnv } from "./home.ts";
+import { cacheDir, findVibeAcp, makeTempDir, removeTree, resolveVibeHome, stageHome, vibeEnv } from "./home.ts";
 import { THINKING_LEVELS, type ModelLike, type ThinkingLevel } from "./types.ts";
 
 export const API_ID = "vibe-acp";
@@ -159,7 +157,11 @@ export interface ProbeOptions {
   args?: readonly string[];
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  /** Give up after this long. Default 60 s. */
+  timeoutMs?: number;
 }
+
+const PROBE_TIMEOUT_MS = 60_000;
 
 function thinkingValues(options: readonly AcpConfigOption[] | null | undefined): string[] {
   const option = options?.find((o) => o.id === "thinking");
@@ -170,7 +172,10 @@ function thinkingValues(options: readonly AcpConfigOption[] | null | undefined):
 export async function probeModels(options: ProbeOptions): Promise<VibeModelInfo[]> {
   const env = options.env ?? process.env;
   const home = stageHome({ sourceHome: resolveVibeHome(env) });
-  const cwd = mkdtempSync(join(tmpdir(), "mistral-vibe-probe-"));
+  const cwd = makeTempDir("cwd");
+  // A hung vibe-acp (network, sign-in) must not pin discovery forever.
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const conn = new AcpConnection({
     command: options.command,
     args: options.args,
@@ -179,8 +184,8 @@ export async function probeModels(options: ProbeOptions): Promise<VibeModelInfo[
   });
   try {
     conn.start();
-    await conn.initialize({ name: "pi", version: "mistral-vibe" }, options.signal);
-    const session = await conn.request("session/new", { cwd, mcpServers: [] }, { signal: options.signal });
+    await conn.initialize({ name: "pi", version: "mistral-vibe" }, signal);
+    const session = await conn.request("session/new", { cwd, mcpServers: [] }, { signal });
     const modelOption = session.configOptions?.find((o: AcpConfigOption) => o.id === "model");
     const choices: { value: string; name?: string }[] = modelOption?.options ?? [];
     const current = typeof modelOption?.currentValue === "string" ? modelOption.currentValue : undefined;
@@ -190,7 +195,7 @@ export async function probeModels(options: ProbeOptions): Promise<VibeModelInfo[
       if (choice.value !== current) {
         const updated = await conn.request("session/set_config_option", {
           sessionId: session.sessionId, configId: "model", value: choice.value, type: "id",
-        }, { signal: options.signal });
+        }, { signal });
         levels = thinkingValues(updated?.configOptions ?? updated);
       }
       models.push({ id: choice.value, name: choice.name || choice.value, levels });
