@@ -65,6 +65,11 @@ cat > "$SHIMS/pi" <<'SHIM'
 #!/bin/bash
 echo "pi $*" >> "$SHIM_LOG"
 case "$1" in
+    --version)
+        # The version the last npm install -g put in place, else the catalog pin.
+        if [[ -s "$SHIM_STATE/pi-version" ]]; then cat "$SHIM_STATE/pi-version"; else echo 1.11.0; fi
+        exit 0
+        ;;
     list)
         if [[ -s "$SHIM_STATE/pi-packages" ]]; then sed 's/^/  /' "$SHIM_STATE/pi-packages"; else echo "No packages installed."; fi
         exit 0
@@ -85,11 +90,20 @@ echo "npm $* (in ${PWD##*/})" >> "$SHIM_LOG"
 if [[ "$1" == install && "$2" == -g ]]; then
     mkdir -p "$SHIM_STATE/npm-global/bin"
     cp "$SHIM_DIR/pi" "$SHIM_STATE/npm-global/bin/pi"
+    for spec in "$@"; do last="$spec"; done
+    echo "${last##*@}" > "$SHIM_STATE/pi-version"
     exit 0
 fi
+[[ "$1 $2" == "prefix -g" ]] && { echo "$SHIM_STATE/npm-global"; exit 0; }
 case "$1" in
     ci|install)
         [[ "${NPM_MODE:-ok}" != fail ]] || { echo "npm ERR! simulated failure" >&2; exit 1; }
+        if [[ "${NPM_MODE:-ok}" == hang ]]; then
+            mkdir -p node_modules/half-done
+            touch "$SHIM_STATE/npm-hanging"
+            sleep 30
+            exit 1
+        fi
         mkdir -p node_modules/fixture-dep && echo "module.exports = 1;" > node_modules/fixture-dep/index.js
         exit 0
         ;;
@@ -256,7 +270,8 @@ echo "ok: no shellenv line was appended to .zprofile"
 # 1b. Probes: macOS ships /bin/zsh and the /usr/bin/git stub, which are not the brew formulas.
 OUT="$WORK/out-probes.txt"
 PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/setup" list core > "$OUT" 2>&1 || { echo "FAIL: list core exited non-zero" >&2; cat "$OUT" >&2; exit 1; }
-expect_row zsh "not installed" "macOS /bin/zsh does not count as the zsh formula"
+expect_row zsh "installed" "macOS /bin/zsh counts as zsh"
+if grep -F " zsh " "$OUT" | grep -Fq "not installed"; then echo "FAIL: zsh shows not installed although /bin/zsh exists" >&2; cat "$OUT" >&2; exit 1; fi
 expect_row git "not installed" "the /usr/bin/git stub does not count as the git formula"
 
 # 1c. The pi CLI installs as an npm global when it is missing; node is already there (a shim here).
@@ -270,6 +285,20 @@ expect_log "npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@
 [[ -x "$STATE/npm-global/bin/pi" ]] || { echo "FAIL: pi was not installed" >&2; exit 1; }
 if grep -q "homebrew" "$OUT"; then echo "FAIL: node on PATH should not pull in Homebrew" >&2; cat "$OUT" >&2; exit 1; fi
 echo "ok: an installed node does not bring Homebrew along"
+
+# 1c2. An installed pi that is not the pinned version shows an update, and installing it updates pi.
+# Two pi commands are on PATH now (the shim and the npm global one), which gets a warning.
+echo 0.73.1 > "$STATE/pi-version"
+OUT="$WORK/out-pi-old.txt"
+PATH="$SHIMS:$STATE/npm-global/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/setup" list core > "$OUT" 2>&1 \
+    || { echo "FAIL: list core exited non-zero" >&2; cat "$OUT" >&2; exit 1; }
+expect_row pi "update available" "an old pi shows an update"
+expect_text "Several pi commands are on PATH. ./setup uses the first, $SHIMS/pi (0.73.1); also found: $STATE/npm-global/bin/pi" "several pi commands get a warning that names the one used"
+OUT="$WORK/out-pi-update.txt"
+PATH="$SHIMS:/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/setup" install pi > "$OUT" 2>&1 \
+    || { echo "FAIL: updating pi exited non-zero" >&2; cat "$OUT" >&2; exit 1; }
+expect_row pi "updated" "installing an old pi updates it to the pin"
+[[ "$(cat "$STATE/pi-version")" == 1.11.0 ]] || { echo "FAIL: pi was not updated to the pin" >&2; exit 1; }
 
 # 1d. A missing machine item still brings its requirements: without node, pi pulls in node and Homebrew.
 # Homebrew's download fails (offline), so node and pi are skipped with that reason.
@@ -387,6 +416,21 @@ PATH="$NONPM:/usr/bin:/bin:/usr/sbin:/sbin" "$SETUP" install fixture-ext --force
 expect_text "npm is missing" "a missing npm is reported"
 [[ -f "$PI_DIR/extensions/fixture-ext/node_modules/fixture-dep/index.js" ]] || { echo "FAIL: the installed copy changed although npm was missing" >&2; exit 1; }
 echo "ok: a missing npm kept the installed copy"
+# A TERM (as from Ctrl-C) while npm runs removes the staged copy and its node_modules; the installed copy stays.
+rm -f "$STATE/npm-hanging"
+set -m
+NPM_MODE=hang "$SETUP" install fixture-ext --force > "$WORK/out-term.txt" 2>&1 &
+setup_pid=$!
+set +m
+for _ in $(seq 1 100); do [[ -e "$STATE/npm-hanging" ]] && break; sleep 0.1; done
+[[ -e "$STATE/npm-hanging" ]] || { echo "FAIL: npm never started" >&2; cat "$WORK/out-term.txt" >&2; exit 1; }
+kill -TERM -- "-$setup_pid"
+code=0
+wait "$setup_pid" || code=$?
+[[ "$code" == 143 ]] || { echo "FAIL: an interrupted run exited $code, expected 143" >&2; cat "$WORK/out-term.txt" >&2; exit 1; }
+[[ -z "$(ls -A "$PI_DIR/.staging" 2>/dev/null)" ]] || { echo "FAIL: an interrupted run left staged copies:" >&2; ls -A "$PI_DIR/.staging" >&2; exit 1; }
+[[ -f "$PI_DIR/extensions/fixture-ext/node_modules/fixture-dep/index.js" ]] || { echo "FAIL: an interrupted run changed the installed copy" >&2; exit 1; }
+echo "ok: an interrupted npm run left no staged copy and kept the installed one"
 rm "$FIXTURES/fixture-ext/package-lock.json"
 run_setup "without a lockfile the update runs npm install" 0 install fixture-ext
 expect_row fixture-ext "updated" "the repository change is an update"
@@ -424,6 +468,12 @@ expect_applies 0 "no apply without Pi Roam"
 [[ -z "$(grep '^npm .*roam-fixture' "$LOG" || true)" ]] || { echo "FAIL: npm ran for a plugin without dependencies" >&2; exit 1; }
 echo "ok: no npm run for a plugin without dependencies"
 export PI_ROAM_BIN="$SHIMS/fake-pi-roam"
+# A Roam-only run leaves the pi agent folder alone: the pi migrations (such as removing auto-mode) do not run.
+mkdir -p "$PI_DIR/extensions/auto-mode"
+run_setup "Roam-only run exits 0" 0 install roam-fixture
+[[ -d "$PI_DIR/extensions/auto-mode" ]] || { echo "FAIL: a Roam-only run ran the pi migrations" >&2; exit 1; }
+echo "ok: a Roam-only run does not run the pi migrations"
+rm -rf "$PI_DIR/extensions/auto-mode"
 # Up to date, and a Finder .DS_Store in the copy changes nothing: no apply.
 touch "$ROAM_TARGET/.DS_Store" "$ROAM_TARGET/roam/.DS_Store"
 run_setup "Roam plugin re-run exits 0" 0 install roam-fixture
@@ -551,7 +601,7 @@ echo "ok: the update left the junk out"
 SETUP="$ROOT/setup"
 
 # 7. Nothing was run that can change the machine outside the temporary folders.
-unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp |npm install -g |npm (ci|install) --omit=dev |pi-roam (status|list --json|apply --pi [a-z]+)$|pi-roam-app pi-roam.js$)' "$LOG" || true)"
+unexpected="$(grep -vE '^(curl |git clone |pi (list|install |--version$)|npm prefix -g$|gh auth status|cp |npm install -g |npm (ci|install) --omit=dev |pi-roam (status|list --json|apply --pi [a-z]+)$|pi-roam-app pi-roam.js$)' "$LOG" || true)"
 [[ -z "$unexpected" ]] || { echo "FAIL: unexpected commands ran:" >&2; echo "$unexpected" >&2; exit 1; }
 echo "ok: only the expected shims were called"
 
