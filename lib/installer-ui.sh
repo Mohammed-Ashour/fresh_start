@@ -121,7 +121,8 @@ pick_clip_v() {
 # fractional read timeout, so on a terminal the byte after an Esc is read by dd with a 0.1 s terminal
 # timeout: nothing means a lone Esc. The terminal is put back (echo, line mode, cursor, main screen) on
 # return, Ctrl-C, TERM, and exit, and while Ctrl-Z has the picker stopped; it is set up again and redrawn
-# on resume. Without a terminal (the scripted test) keys come from stdin unchanged.
+# on resume. Errors written while the picker is up are held back and printed after the terminal is put
+# back. Without a terminal (the scripted test) keys come from stdin unchanged.
 #
 # Inputs (set by the caller):
 #   PICK_TITLE                                                     heading text
@@ -588,13 +589,15 @@ pick_key_filter() {
 
 # pick_fzf: fzf --multi over every item; the items chosen there are ticked.
 pick_fzf() {
-    local i out name
+    local i out name errfd=2
     local -a lines=()
+    # fzf draws on stderr: give it the real one, not the file that holds errors back.
+    [[ -n "$PICK_ERR_FILE" ]] && errfd=9
     for ((i = 0; i < PICK_NITEMS; i++)); do
         lines+=("${PICK_ITEM_LABEL[i]}"$'\t'"${PICK_GROUP_LABELS[${PICK_ITEM_GROUP[i]}]}"$'\t'"${PICK_ITEM_DETAIL[i]}"$'\t'"${PICK_ITEM_STATE[i]}")
     done
     out="$(printf '%s\n' "${lines[@]}" | fzf --multi --delimiter=$'\t' --prompt='filter> ' \
-        --header='Tab ticks, Enter applies, Esc cancels')" || out=""
+        --header='Tab ticks, Enter applies, Esc cancels' 2>&"$errfd")" || out=""
     # fzf leaves its own alternate screen and shows the cursor; take the picker's screen back.
     [[ "$PICK_TTY" == 1 ]] && printf '\033[?1049h\033[?25l\033[2J'
     while IFS=$'\t' read -r name _; do
@@ -619,8 +622,8 @@ pick_tty_leave() {
     printf '\033[?25h\033[?1049l'
 }
 
-# pick_tty_start: on a terminal, saves its settings and traps, and enters the picker's screen. Without one
-# (the scripted test) it changes nothing.
+# pick_tty_start: on a terminal, saves its settings and traps, holds stderr back in a file, and enters the
+# picker's screen. Without one (the scripted test) it changes nothing.
 pick_tty_start() {
     PICK_TTY=0
     [[ -t 0 && -t 1 ]] || return 0
@@ -633,6 +636,9 @@ pick_tty_start() {
     trap 'PICK_WINCH=1' WINCH
     trap 'pick_tty_suspend' TSTP
     trap 'pick_tty_continue' CONT
+    # An error message written on the alternate screen would vanish with it: keep it for pick_tty_end.
+    PICK_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/fresh-start-picker.XXXXXX" 2>/dev/null)" || PICK_ERR_FILE=""
+    [[ -n "$PICK_ERR_FILE" ]] && exec 9>&2 2>"$PICK_ERR_FILE"
     pick_tty_enter
 }
 
@@ -659,13 +665,20 @@ pick_tty_continue() {
     pick_draw
 }
 
-# pick_tty_end: puts the terminal back as pick_tty_start found it, and the caller's traps.
+# pick_tty_end: puts the terminal back as pick_tty_start found it, the caller's traps, and stderr, then
+# prints any error held back while the picker was up.
 pick_tty_end() {
     [[ "$PICK_TTY" == 1 ]] || return 0
     PICK_TTY=0
     pick_tty_leave
     trap - INT TERM EXIT WINCH TSTP CONT
     eval "$PICK_SAVED_TRAPS"
+    if [[ -n "$PICK_ERR_FILE" ]]; then
+        exec 2>&9 9>&-
+        cat "$PICK_ERR_FILE" >&2 2>/dev/null
+        rm -f "$PICK_ERR_FILE"
+        PICK_ERR_FILE=""
+    fi
 }
 
 # pick_collect: fills PICK_RESULT with the marked items. Returns 1 when none are marked.
@@ -745,6 +758,7 @@ ui_pick() {
     PICK_TTY=0
     PICK_DRAWING=0
     PICK_STOPPING=0
+    PICK_ERR_FILE=""
     PICK_FZF=""
     if [[ "${FRESH_START_PICKER:-}" != builtin ]] && command -v fzf >/dev/null 2>&1; then PICK_FZF=1; fi
 
