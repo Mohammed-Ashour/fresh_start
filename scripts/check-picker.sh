@@ -166,9 +166,13 @@ expect_result "two numbers separated by Space" "skill-01 skill-02"
 keys "12${BS}\n\n"
 expect_result "backspace edits the number" "zsh git"
 expect_text "the number being typed is shown" "Number: 12_"
-keys "1${ESC}q"
-expect_rc "Esc cancels the number" 1
-expect_result "Esc cancels the number" ""
+# Esc drops the 2, so Space ticks the group under the cursor (Core), not group 2.
+keys "2${ESC} \n"
+expect_rc "Esc cancels the number" 0
+expect_result "Esc cancels the number" "zsh git"
+# Only Enter and Space apply a number: Down drops the 1 and moves, then Space ticks Editor.
+keys "1${DOWN} \n"
+expect_result "another key drops the number" "zed zed-settings ghostty"
 
 # 7. Unknown keys are reported; a number out of range too.
 keys "z9\nq"
