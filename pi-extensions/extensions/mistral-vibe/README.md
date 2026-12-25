@@ -37,10 +37,14 @@ cp -R pi-extensions/extensions/mistral-vibe ~/.pi/agent/extensions/
 Pi Roam (the app's CLI is inside the app bundle):
 
 ```bash
+mkdir -p ~/.local/share/pi-roam-sources
+rsync -a --delete --exclude node_modules pi-extensions/extensions/mistral-vibe/ ~/.local/share/pi-roam-sources/mistral-vibe/
 ROAM="/Applications/Pi Roam.app/Contents/Resources/runtime"
 "$ROAM/node/bin/node" "$ROAM/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js" \
-  plugin install pi-extensions/extensions/mistral-vibe --yes
+  plugin install ~/.local/share/pi-roam-sources/mistral-vibe --yes
 ```
+
+Installing from a copy keeps anything Roam adds to the source folder out of this repository. To update later, rsync again and run `pi-roam plugin update ~/.local/share/pi-roam-sources/mistral-vibe`.
 
 If pi-vibe-acp (Pi) or `local.mistral-vibe-models` (Roam) is installed, both providers show up side by side. Remove the old one once you are happy with this one.
 
