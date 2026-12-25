@@ -26,9 +26,15 @@ const failures = [];
 const fail = (message) => failures.push(message);
 
 // ── kinds ────────────────────────────────────────────────────────────────────
+// Rows of a TSV file, with "-" read as empty. An empty field is an error: bash's `read` folds runs of tabs
+// together, so an empty field would shift every later column. Write "-" instead.
 const tsvRows = (path) => read(path).split("\n")
   .filter((line) => line.length > 0 && !line.startsWith("#"))
-  .map((line) => line.split("\t").map((field) => (field === "-" ? "" : field)));
+  .map((line, index) => {
+    const fields = line.split("\t");
+    if (fields.some((field) => field === "")) fail(`${path} row ${index + 1} has an empty column; use "-" for empty`);
+    return fields.map((field) => (field === "-" ? "" : field));
+  });
 const systemItems = read("lib/system-items.sh");
 const piItems = read("lib/pi-items.sh");
 const defines = (text, fn) => new RegExp(`^${fn}\\(\\)`, "m").test(text);
@@ -100,25 +106,22 @@ for (const item of items) {
   // Pi packages come from npm (npm:name@version) or from a pinned git ref (git:host/owner/repo@tag-or-commit).
   if (familyOf(item.kind) === "package" && !item.source.startsWith("npm:")) {
     if (!item.source.startsWith("git:")) fail(`${item.kind} ${item.name} must be an npm: or git: spec`);
-    else if (!/^git:[A-Za-z0-9.-]+(\/[A-Za-z0-9._-]+){2,}@[A-Za-z0-9._\/-]+$/.test(item.source)) {
-      fail(`${item.kind} ${item.name}: a git: spec is git:host/owner/repo@ref, with a pinned tag or commit`);
+    // The ref must pin: a commit SHA (7 to 40 hex characters) or a version tag (v and a digit, such as v1.2.0).
+    // A branch name would move under the pin.
+    else if (!/^git:[A-Za-z0-9.-]+(\/[A-Za-z0-9._-]+){2,}@([0-9a-f]{7,40}|v[0-9][A-Za-z0-9._-]*)$/.test(item.source)) {
+      fail(`${item.kind} ${item.name}: a git: spec is git:host/owner/repo@ref, where ref is a commit SHA or a v1.2.3 tag`);
     }
   }
   for (const required of item.requires) {
     if (!rows.some((row) => row[0] === required)) fail(`${item.name} requires ${required}, which is not in the catalog`);
   }
 }
-// A copied item with npm dependencies needs npm, so it must require node (directly or through pi).
-const requiresAll = (name, seen = new Set()) => {
-  for (const required of items.find((item) => item.name === name)?.requires ?? []) {
-    if (!seen.has(required)) { seen.add(required); requiresAll(required, seen); }
-  }
-  return seen;
-};
+// A copied item with npm dependencies needs npm, so it must require node directly. Through pi is not enough:
+// an installed pi does not select its own requirements, and a pi that did not come from npm brings no npm.
 for (const item of items.filter((entry) => familyOf(entry.kind) === "copy" && exists(join(entry.source, "package.json")))) {
   const pkg = JSON.parse(read(join(item.source, "package.json")));
-  if (Object.keys(pkg.dependencies ?? {}).length && !requiresAll(item.name).has("node")) {
-    fail(`${item.name} has npm dependencies, so it must require node (or pi)`);
+  if (Object.keys(pkg.dependencies ?? {}).length && !item.requires.includes("node")) {
+    fail(`${item.name} has npm dependencies, so it must require node directly`);
   }
 }
 // A name typed on the command line is either an item or a category; the same name for both would hide one.
