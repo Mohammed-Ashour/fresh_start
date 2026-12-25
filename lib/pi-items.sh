@@ -13,7 +13,7 @@
 RETIRED_DONE=false
 # A Pi Roam plugin changed (or would change, in a dry run): roam_apply runs after the plan.
 ROAM_CHANGED=false
-PI_ROAM_APP="/Applications/Pi Roam.app"
+PI_ROAM_APP="${PI_ROAM_APP:-/Applications/Pi Roam.app}"
 PI_ROAM_CMD=()
 # Extensions that were replaced. An installed copy is removed so it does not load next to its replacement.
 RETIRED_EXTENSIONS="auto-mode"
@@ -181,7 +181,9 @@ copy_item() {
 
 # npm_dependency_args DIR: sets NPM_ARGS to the npm command that installs the runtime dependencies of
 # DIR/package.json: `ci` when a lockfile ships, otherwise `install` without writing one (a new lockfile
-# would look like a local change). Dev dependencies are left out. Fails when there is nothing to install.
+# would look like a local change). Dev dependencies are left out, and no install scripts run (no prepare
+# build without its dev dependencies, no code run at install): ship built output. Fails when there is
+# nothing to install.
 NPM_ARGS=()
 npm_dependency_args() {
     local dir="$1" json
@@ -190,9 +192,9 @@ npm_dependency_args() {
     json="$(tr -d ' \t\r\n' < "$dir/package.json")"
     [[ "$json" == *'"dependencies":{"'* ]] || return 1
     if [[ -f "$dir/package-lock.json" || -f "$dir/npm-shrinkwrap.json" ]]; then
-        NPM_ARGS=(ci --omit=dev --no-audit --no-fund)
+        NPM_ARGS=(ci --omit=dev --no-audit --no-fund --ignore-scripts)
     else
-        NPM_ARGS=(install --omit=dev --no-audit --no-fund --no-package-lock)
+        NPM_ARGS=(install --omit=dev --no-audit --no-fund --ignore-scripts --no-package-lock)
     fi
 }
 
@@ -545,15 +547,17 @@ pi_package_run() {
     fi
 }
 
-# pi_roam_command: sets PI_ROAM_CMD to the pi-roam CLI, or fails when Pi Roam is not installed. PI_ROAM_BIN
-# names it outright (tests point it at a shim); then pi-roam on PATH; then the CLI inside the app, which
-# the app does not put on PATH.
+# pi_roam_command: sets PI_ROAM_CMD to the pi-roam CLI. Returns 1 when Pi Roam is not installed, and 2 when
+# PI_ROAM_BIN names something that is not an executable file. PI_ROAM_BIN names the CLI outright (tests
+# point it at a shim); then pi-roam on PATH; then the CLI inside the app at PI_ROAM_APP, which the app does
+# not put on PATH.
 pi_roam_command() {
     local runtime="$PI_ROAM_APP/Contents/Resources/runtime"
     local script="$runtime/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js"
     PI_ROAM_CMD=()
     if [[ -n "${PI_ROAM_BIN:-}" ]]; then
-        [[ -x "$PI_ROAM_BIN" ]] && PI_ROAM_CMD=("$PI_ROAM_BIN")
+        [[ -f "$PI_ROAM_BIN" && -x "$PI_ROAM_BIN" ]] || return 2
+        PI_ROAM_CMD=("$PI_ROAM_BIN")
     elif command -v pi-roam >/dev/null 2>&1; then
         PI_ROAM_CMD=(pi-roam)
     elif [[ -x "$runtime/node/bin/node" && -f "$script" ]]; then
@@ -562,35 +566,78 @@ pi_roam_command() {
     [[ ${#PI_ROAM_CMD[@]} -gt 0 ]]
 }
 
-# roam_apply: after a run that changed a Pi Roam plugin, asks a running Pi Roam to load the changes with
-# one `pi-roam apply`. When Pi Roam is not installed or not running it says so; that never fails the run.
-# A dry run only asks `pi-roam status`, which changes nothing.
+# roam_pis: prints "name<TAB>state" for each Pi that `pi-roam list --json` reports, such as
+# {"v":1,"pis":[{"name":"default","state":"running","port":8799,"dataDir":"..."}]}. Fails when the CLI
+# fails or the answer is not that shape.
+roam_pis() {
+    local listing
+    listing="$("${PI_ROAM_CMD[@]}" list --json 2>/dev/null)" || return 1
+    [[ "$listing" == *'"pis":['* ]] || return 1
+    printf '%s' "$listing" | tr '{' '\n' | awk '
+        match($0, /"name":"[^"]*"/) {
+            name = substr($0, RSTART + 8, RLENGTH - 9)
+            if (match($0, /"state":"[^"]*"/)) print name "\t" substr($0, RSTART + 9, RLENGTH - 10)
+        }'
+}
+
+# roam_apply_pi NAME: runs `pi-roam apply --pi NAME`, or says it would in a dry run.
+roam_apply_pi() {
+    local log
+    if [[ "$DRY_RUN" == true ]]; then
+        ui_row "↻" "$UI_GREEN" "pi-roam" "would apply" "Pi $1 would load the changed plugins"
+        return 0
+    fi
+    if log="$("${PI_ROAM_CMD[@]}" apply --pi "$1" 2>&1)"; then
+        ui_row "↻" "$UI_GREEN" "pi-roam" "applied" "Pi $1 loaded the changed plugins"
+    else
+        ui_warn "pi-roam apply --pi $1 failed. Press Apply on Pi Roam's Plugins page to load the changed plugins."
+        printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
+    fi
+}
+
+# roam_apply: after a run that changed a Pi Roam plugin, asks every running Pi to load the changes with one
+# `pi-roam apply --pi <name>` each (every Pi loads the plugins folder). A stopped Pi loads them when it
+# starts. When Pi Roam is not installed or no Pi is running it says so; that never fails the run. A dry
+# run only asks `pi-roam list`, which changes nothing. A CLI without `list` falls back to the default Pi's
+# `pi-roam status`.
 roam_apply() {
-    local status code=0 log
+    local code=0 pis name state status running=0 waiting=""
     [[ "$ROAM_CHANGED" == true ]] || return 0
-    if ! pi_roam_command; then
+    pi_roam_command || code=$?
+    if [[ $code -eq 2 ]]; then
+        ui_warn "PI_ROAM_BIN=$PI_ROAM_BIN is not an executable file, so the changed Pi Roam plugins were not applied."
+        return 0
+    elif [[ $code -ne 0 ]]; then
         ui_note "Pi Roam is not installed. Once it is (brew install --cask pi-roam), it loads the plugins in $(roam_plugins_dir) when it starts."
         return 0
     fi
-    status="$("${PI_ROAM_CMD[@]}" status 2>/dev/null)" || code=$?
-    status="${status%%$'\n'*}"
-    if [[ "$status" == "not running"* ]]; then
-        ui_note "Pi Roam is not running. It loads the changed plugins when it starts."
-        return 0
-    fi
-    if [[ $code -ne 0 ]]; then
-        ui_warn "Could not ask Pi Roam whether it is running. To load the changed plugins, run: pi-roam apply (or Apply on its Plugins page)"
-        return 0
-    fi
-    if [[ "$DRY_RUN" == true ]]; then
-        ui_row "↻" "$UI_GREEN" "pi-roam" "would apply" "load the changed plugins in the running Pi Roam"
-        return 0
-    fi
-    if log="$("${PI_ROAM_CMD[@]}" apply 2>&1)"; then
-        ui_row "↻" "$UI_GREEN" "pi-roam" "applied" "the running Pi Roam loaded the changed plugins"
+    if pis="$(roam_pis)"; then
+        while IFS=$'\t' read -r name state; do
+            [[ -n "$name" ]] || continue
+            case "$state" in
+                running) running=$((running + 1)); roam_apply_pi "$name" ;;
+                stopped) ;;
+                *) waiting="${waiting:+$waiting, }$name ($state)" ;;
+            esac
+        done <<< "$pis"
     else
-        ui_warn "pi-roam apply failed. Press Apply on Pi Roam's Plugins page to load the changed plugins."
-        printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
+        # The real CLI prints "not running" and exits 1 for a stopped Pi.
+        code=0
+        status="$("${PI_ROAM_CMD[@]}" status 2>/dev/null)" || code=$?
+        status="${status%%$'\n'*}"
+        if [[ "$status" == "not running"* ]]; then
+            :
+        elif [[ $code -ne 0 ]]; then
+            waiting="default (${status:-no answer from pi-roam status})"
+        else
+            running=1
+            roam_apply_pi default
+        fi
+    fi
+    if [[ -n "$waiting" ]]; then
+        ui_warn "Pi Roam is not ready: $waiting. Once it runs, load the changed plugins with: pi-roam apply --pi <name>"
+    elif [[ $running -eq 0 ]]; then
+        ui_note "Pi Roam is not running. It loads the changed plugins when it starts."
     fi
 }
 
