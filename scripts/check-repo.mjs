@@ -98,6 +98,19 @@ for (const item of items) {
     if (!rows.some((row) => row[0] === required)) fail(`${item.name} requires ${required}, which is not in the catalog`);
   }
 }
+// A copied item with npm dependencies needs npm, so it must require node (directly or through pi).
+const requiresAll = (name, seen = new Set()) => {
+  for (const required of items.find((item) => item.name === name)?.requires ?? []) {
+    if (!seen.has(required)) { seen.add(required); requiresAll(required, seen); }
+  }
+  return seen;
+};
+for (const item of items.filter((entry) => familyOf(entry.kind) === "copy" && exists(join(entry.source, "package.json")))) {
+  const pkg = JSON.parse(read(join(item.source, "package.json")));
+  if (Object.keys(pkg.dependencies ?? {}).length && !requiresAll(item.name).has("node")) {
+    fail(`${item.name} has npm dependencies, so it must require node (or pi)`);
+  }
+}
 // A name typed on the command line is either an item or a category; the same name for both would hide one.
 for (const category of catalogCategories) {
   if (names.has(category)) fail(`category "${category}" has the same name as an item; rename one of them`);
