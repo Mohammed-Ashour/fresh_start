@@ -10,4 +10,4 @@ Vibe's own tools are off. Every action Vibe takes runs as a Roam tool call, with
 2. Make sure `vibe-acp` is on `PATH` or in `~/.local/bin`, or set `VIBE_ACP_BIN`.
 3. Pick **Mistral Vibe (fast ACP)** and a model in a conversation.
 
-The shared engine lives in `../core` (also used by the Pi extension in `../index.ts`). See `../README.md` for settings, limits and benchmarks.
+The shared engine lives in `../core` (also used by the Pi extension in `../index.ts`). See `../README.md` for settings and limits, and `../BENCHMARK.md` for numbers.

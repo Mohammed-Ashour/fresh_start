@@ -213,6 +213,12 @@ After installing, run `/reload` in pi or restart it. Without `pi` on the PATH, t
 - `/diff-review-web main...HEAD` reviews a custom diff range
 - `/diff-review-web-stop` stops the localhost review server
 
+**Mistral Vibe** (not in the installer yet; see its README to install by hand)
+- Mistral Vibe models in Pi (`mistral-vibe` provider) and in Pi Roam (`local.mistral-vibe` plugin) through the local `vibe-acp`
+- a warm, configured Vibe session is ready before the first message, so the first turn takes about 0.5 s instead of 4 to 12 s
+- messages you send while Vibe works reach it at its next step instead of being lost
+- every Vibe action runs as a Pi or Roam tool call; see `pi-extensions/extensions/mistral-vibe/README.md` and `BENCHMARK.md`
+
 **Mini Agents**
 - `/mini-agents <name>: <purpose>` starts a named background agent; the main model can create and manage the same agents with `mini_agents`
 - live agents appear in a widget above the editor with state, model, thinking, time, tokens, and cost, and it clears once they finish; `/mini-agents` or `Ctrl+\` opens a dashboard with the same controls as `list`, `peek`, `message`, `reply`, and `stop`

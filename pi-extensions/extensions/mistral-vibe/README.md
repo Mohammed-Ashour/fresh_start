@@ -1,0 +1,79 @@
+# mistral-vibe
+
+Mistral Vibe models in Pi and Pi Roam through the local `vibe-acp`, built to be fast and to never lose a message you send while Vibe works.
+
+- **Pi**: `index.ts`, provider `mistral-vibe` (it does not clash with pi-vibe-acp's `vibe`).
+- **Pi Roam**: `roam/`, plugin `local.mistral-vibe`, shown as **Mistral Vibe (fast ACP)**.
+- **Shared engine**: `core/`, no dependencies. Both hosts import it.
+
+Vibe's own tools are off. Every action Vibe takes runs as a host tool call (Pi's or Roam's), with the host's approvals and rendering.
+
+## What it fixes
+
+| Problem | What this plugin does |
+| --- | --- |
+| A message typed while Vibe works is lost | Steering that arrives after tool results is added to the tool result Vibe is waiting for, so it sees it at its next step. Anything that cannot go there is sent as a follow-up prompt in the same turn. Delivery is tracked, so nothing is sent twice. |
+| The first turn waits 2.5 to 10 s for Vibe to start | A process with a session already set to your model and thinking level is started at session start (Pi) or when a conversation picks a Vibe model (Roam). A spare process is kept for the next conversation. |
+| A pause of over a minute costs a restart | Idle processes are stopped after 15 minutes, not 60 s. The next turn resumes the same Vibe session (`session/resume`), with no replay. |
+| Account checks on every turn | One background check per process. |
+| A fixed 120 ms wait on every tool call | Sibling tool calls are collected with `setImmediate` and at most 20 ms. |
+| Replays on cancel, tool changes and edits | Cancel keeps the session. Tool changes are announced in the next prompt. An edit at the latest message forks the Vibe session (`session/fork`). A replay is the last resort and is structured, not a text dump. |
+| 6.1k fixed input tokens per call | Vibe's minimal system prompt profile: about 4.3k. |
+| Images dropped | Sent as ACP image content when Vibe supports it. |
+| Thinking level rounded up (`medium` became `high`) | Rounded down to the nearest level the model has. |
+| Model list needs a Vibe start | Read from Vibe's own model catalog cache, then refreshed in the background and cached for 24 h. |
+
+## Install
+
+Needs Mistral Vibe signed in (run `vibe` once) and `vibe-acp` on `PATH`, in `~/.local/bin`, or at `VIBE_ACP_BIN`.
+
+Pi:
+
+```bash
+cp -R pi-extensions/extensions/mistral-vibe ~/.pi/agent/extensions/
+# then /reload in pi and pick a mistral-vibe model with /model
+```
+
+Pi Roam (the app's CLI is inside the app bundle):
+
+```bash
+ROAM="/Applications/Pi Roam.app/Contents/Resources/runtime"
+"$ROAM/node/bin/node" "$ROAM/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js" \
+  plugin install pi-extensions/extensions/mistral-vibe --yes
+```
+
+If pi-vibe-acp (Pi) or `local.mistral-vibe-models` (Roam) is installed, both providers show up side by side. Remove the old one once you are happy with this one.
+
+## Settings
+
+All optional, read from the environment.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `VIBE_ACP_BIN` | `PATH`, then `~/.local/bin` | Path to `vibe-acp` |
+| `VIBE_HOME` | `~/.vibe` | Vibe home to read config and sign-in from (never written, except refreshed OAuth tokens) |
+| `MISTRAL_VIBE_IDLE_MS` | 900000 (15 min), minimum 60000 | Stop a conversation's idle process after this long |
+| `MISTRAL_VIBE_SPARE` | on | `0` turns off the spare process |
+| `MISTRAL_VIBE_NO_PREWARM` | off | `1` turns off prewarming |
+| `MISTRAL_VIBE_MODE` | Vibe's default | Vibe mode set on new sessions |
+| `MISTRAL_VIBE_STEER` | `inline` | `followup` always sends steering as a separate prompt; `off` reproduces the old lost-message bug (diagnostics only) |
+| `MISTRAL_VIBE_CACHE_DIR` | `~/Library/Caches/mistral-vibe` (macOS), else `$XDG_CACHE_HOME/mistral-vibe` | Model list and prewarm hints |
+| `MISTRAL_VIBE_DEBUG` | off | Path of a JSONL file for timing and turn-path events (no message content) |
+
+## Tests
+
+```bash
+./pi-extensions/test.sh                                   # unit tests (fake vibe-acp) + type check
+pi-extensions/extensions/mistral-vibe/tests/roam.sh       # Roam plugin check, type check and tests with the app's Node
+MISTRAL_VIBE_LIVE=1 node pi-extensions/extensions/mistral-vibe/tests/live-smoke.mjs   # 3 tiny prompts, real vibe-acp
+```
+
+`tests/roam.sh` copies the folder to a temp directory and links the app's `node_modules` there, so this folder never gets a `node_modules`. The live smoke test copies `~/.vibe`'s top-level files into a temp folder and never writes to `~/.vibe`. Numbers are in `BENCHMARK.md`.
+
+## Limits
+
+- **Tool calls over 60 s.** Vibe stops any MCP tool call at 60 s and this cannot be configured: `tool_timeout_sec` in a staged `config.toml` was tested and Vibe still failed the call at exactly 60,000 ms. After 45 s the bridge tells Vibe the tool is still running and gives it `bridge_poll_result` to wait for the result. Long builds or tests cost one extra Vibe step per 45 s.
+- **Tool search.** Vibe sometimes runs its "searching for relevant tools" step before calling a host tool. That step is inside Vibe.
+- **Tool lists cannot change mid-session in Vibe.** New tools are reached through a `call_tool` meta tool, and the change is announced in the next prompt.
+- **Forks only at the end.** Vibe forks a session at its latest message, so editing an older message replays the conversation on a warm session.
+- **Snapshots are in memory.** After a Pi or Roam restart, the first turn of an old conversation is replayed once.
