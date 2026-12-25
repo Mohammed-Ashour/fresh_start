@@ -93,7 +93,13 @@ for (const item of items) {
   if (familyOf(item.kind) === "copy" && !exists(item.source)) {
     fail(`${item.kind} ${item.name} points at missing ${item.source}`);
   }
-  if (familyOf(item.kind) === "package" && !item.source.startsWith("npm:")) fail(`${item.kind} ${item.name} must be an npm: spec`);
+  // Pi packages come from npm (npm:name@version) or from a pinned git ref (git:host/owner/repo@tag-or-commit).
+  if (familyOf(item.kind) === "package" && !item.source.startsWith("npm:")) {
+    if (!item.source.startsWith("git:")) fail(`${item.kind} ${item.name} must be an npm: or git: spec`);
+    else if (!/^git:[A-Za-z0-9.-]+(\/[A-Za-z0-9._-]+){2,}@[A-Za-z0-9._\/-]+$/.test(item.source)) {
+      fail(`${item.kind} ${item.name}: a git: spec is git:host/owner/repo@ref, with a pinned tag or commit`);
+    }
+  }
   for (const required of item.requires) {
     if (!rows.some((row) => row[0] === required)) fail(`${item.name} requires ${required}, which is not in the catalog`);
   }
