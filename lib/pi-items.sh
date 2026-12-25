@@ -11,6 +11,10 @@
 # earlier per-folder installers, so existing installs keep their state.
 
 RETIRED_DONE=false
+# A Pi Roam plugin changed (or would change, in a dry run): roam_apply runs after the plan.
+ROAM_CHANGED=false
+PI_ROAM_APP="/Applications/Pi Roam.app"
+PI_ROAM_CMD=()
 # Extensions that were replaced. An installed copy is removed so it does not load next to its replacement.
 RETIRED_EXTENSIONS="auto-mode"
 
@@ -42,6 +46,11 @@ pi_dir() {
 
 skills_dir() {
     echo "${PI_SKILLS_DIR:-$HOME/.agents/skills}"
+}
+
+# The family plugin folder that every Pi Roam on this machine loads.
+roam_plugins_dir() {
+    echo "${PI_ROAM_PLUGINS_DIR:-$HOME/.config/pi/plugins}"
 }
 
 pi_extensions_dir() {
@@ -78,7 +87,15 @@ pi_notify() {
     case "${K_NOTIFY[k]}" in
         # shellcheck disable=SC2034  # read by setup for the next-step hint
         pi) PI_CHANGED=true ;;
+        roam) ROAM_CHANGED=true ;;
     esac
+}
+
+# kind_has_flag INDEX FLAG: 0 when the flags column of the item's kind has FLAG.
+kind_has_flag() {
+    local k
+    k="$(kind_index "${C_KIND[$1]}")" || return 1
+    [[ " ${K_FLAGS[k]} " == *" $2 "* ]]
 }
 
 pi_state_file() {
@@ -378,9 +395,8 @@ pi_migrations() {
 
 # pi_run INDEX ACTION: ACTION is install | update | overwrite | current | keep.
 pi_run() {
-    local i=$1 action=$2 kind name target_name target_dir target_path source_path detail verb dry_verb glyph k
+    local i=$1 action=$2 kind name target_name target_dir target_path source_path detail verb dry_verb glyph
     kind="${C_KIND[i]}"
-    k="$(kind_index "$kind")"
     name="${C_NAME[i]}"
     target_name="$(pi_item_name "$i")"
     target_dir="$(pi_target_dir "$kind")"
@@ -400,8 +416,9 @@ pi_run() {
         RESULT_KEPT+=("$name")
         return 0
     fi
-    # Skills live in their own folder and create it. Extensions and prompts need the agent folder, or pi.
-    if [[ "${K_NEEDS[k]}" == pi-dir ]] && ! pi_folder_ready; then
+    # Skills and Roam plugins live in their own folders and create them. Extensions and prompts need the
+    # agent folder, or pi (the pi-dir flag).
+    if kind_has_flag "$i" pi-dir && ! pi_folder_ready; then
         ui_row "✗" "$UI_RED" "$name" "no pi folder" "$(pi_dir) is missing; install pi first: ./setup install pi"
         RESULT_FAILED+=("$name")
         return 1
@@ -419,7 +436,11 @@ pi_run() {
             printf '      Would run: npm %s (in the new copy of %s)\n' "${NPM_ARGS[*]}" "$target_path"
         fi
     else
-        mkdir -p "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }
+        if [[ ! -d "$target_dir" ]]; then
+            mkdir -p "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }
+            # Pi Roam refuses a plugin folder that others can write to; a new one is private.
+            if kind_has_flag "$i" private; then chmod 700 "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }; fi
+        fi
         # Stage temp files in a hidden directory next to the target, outside the discovery root.
         # Verify same filesystem so mv stays an atomic rename, not copy+delete.
         local staging_dir="$(dirname "$target_dir")/.staging"
@@ -480,8 +501,9 @@ pi_run() {
             return 1
         fi
         rm -rf "$old_path"
-        pi_notify "$i"
     fi
+    # In a dry run too: setup only prints the /reload hint after a real run, and roam_apply says what it would do.
+    pi_notify "$i"
     ui_row "$glyph" "$UI_GREEN" "$name" "$verb" "$detail"
     RESULT_CHANGED+=("$name")
 }
@@ -510,6 +532,55 @@ pi_package_run() {
         printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
         RESULT_FAILED+=("$name")
         return 1
+    fi
+}
+
+# pi_roam_command: sets PI_ROAM_CMD to the pi-roam CLI, or fails when Pi Roam is not installed. PI_ROAM_BIN
+# names it outright (tests point it at a shim); then pi-roam on PATH; then the CLI inside the app, which
+# the app does not put on PATH.
+pi_roam_command() {
+    local runtime="$PI_ROAM_APP/Contents/Resources/runtime"
+    local script="$runtime/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js"
+    PI_ROAM_CMD=()
+    if [[ -n "${PI_ROAM_BIN:-}" ]]; then
+        [[ -x "$PI_ROAM_BIN" ]] && PI_ROAM_CMD=("$PI_ROAM_BIN")
+    elif command -v pi-roam >/dev/null 2>&1; then
+        PI_ROAM_CMD=(pi-roam)
+    elif [[ -x "$runtime/node/bin/node" && -f "$script" ]]; then
+        PI_ROAM_CMD=("$runtime/node/bin/node" "$script")
+    fi
+    [[ ${#PI_ROAM_CMD[@]} -gt 0 ]]
+}
+
+# roam_apply: after a run that changed a Pi Roam plugin, asks a running Pi Roam to load the changes with
+# one `pi-roam apply`. When Pi Roam is not installed or not running it says so; that never fails the run.
+# A dry run only asks `pi-roam status`, which changes nothing.
+roam_apply() {
+    local status code=0 log
+    [[ "$ROAM_CHANGED" == true ]] || return 0
+    if ! pi_roam_command; then
+        ui_note "Pi Roam is not installed. Once it is (brew install --cask pi-roam), it loads the plugins in $(roam_plugins_dir) when it starts."
+        return 0
+    fi
+    status="$("${PI_ROAM_CMD[@]}" status 2>/dev/null)" || code=$?
+    status="${status%%$'\n'*}"
+    if [[ "$status" == "not running"* ]]; then
+        ui_note "Pi Roam is not running. It loads the changed plugins when it starts."
+        return 0
+    fi
+    if [[ $code -ne 0 ]]; then
+        ui_warn "Could not ask Pi Roam whether it is running. To load the changed plugins, run: pi-roam apply (or Apply on its Plugins page)"
+        return 0
+    fi
+    if [[ "$DRY_RUN" == true ]]; then
+        ui_row "↻" "$UI_GREEN" "pi-roam" "would apply" "load the changed plugins in the running Pi Roam"
+        return 0
+    fi
+    if log="$("${PI_ROAM_CMD[@]}" apply 2>&1)"; then
+        ui_row "↻" "$UI_GREEN" "pi-roam" "applied" "the running Pi Roam loaded the changed plugins"
+    else
+        ui_warn "pi-roam apply failed. Press Apply on Pi Roam's Plugins page to load the changed plugins."
+        printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
     fi
 }
 

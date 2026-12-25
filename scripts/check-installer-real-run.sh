@@ -13,6 +13,11 @@
 # trailing newline; a re-run reports up to date; and retired auto-mode is removed even when everything
 # else is current.
 #
+# Fixture items from scripts/fixtures/installer run in a sandbox copy of setup and lib/: junk files are
+# never copied or hashed, npm dependencies install into the staged copy, a git: pi package installs
+# through pi, and a Pi Roam plugin installs, updates, keeps local edits, and runs pi-roam apply only when
+# Pi Roam is running (a hint otherwise).
+#
 # Usage: scripts/check-installer-real-run.sh        (macOS: needs /bin/bash and the system tools)
 
 set -euo pipefail
@@ -27,6 +32,7 @@ LOG="$WORK/commands.log"
 HOME_DIR="$WORK/home"
 PI_DIR="$WORK/pi-agent"
 SKILLS_DIR="$WORK/skills"
+ROAM_DIR="$WORK/config/pi/plugins"
 BREW_PREFIX="$WORK/brew-absent"
 mkdir -p "$SHIMS" "$STATE" "$HOME_DIR"
 : > "$LOG"
@@ -90,6 +96,16 @@ case "$1" in
 esac
 exit 97
 SHIM
+# pi-roam shim, used through PI_ROAM_BIN: status says running or not (PI_ROAM_MODE), apply logs.
+cat > "$SHIMS/pi-roam" <<'SHIM'
+#!/bin/bash
+echo "pi-roam $*" >> "$SHIM_LOG"
+case "$1" in
+    status) if [[ "${PI_ROAM_MODE:-running}" == running ]]; then echo "running (fixture)"; else echo "not running"; fi; exit 0 ;;
+    apply) exit 0 ;;
+esac
+exit 97
+SHIM
 cat > "$SHIMS/node" <<'SHIM'
 #!/bin/bash
 echo "node $*" >> "$SHIM_LOG"
@@ -132,6 +148,7 @@ FIXTURES="$REPO/scripts/fixtures/installer"
 export HOME="$HOME_DIR"
 export PI_CODING_AGENT_DIR="$PI_DIR"
 export PI_SKILLS_DIR="$SKILLS_DIR"
+export PI_ROAM_PLUGINS_DIR="$ROAM_DIR"
 export HOMEBREW_PREFIX="$BREW_PREFIX"
 export SHIM_LOG="$LOG" SHIM_STATE="$STATE" SHIM_DIR="$SHIMS"
 export PATH="$SHIMS:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -328,10 +345,58 @@ run_setup "git: pi package installs" 0 install fixture-git-pkg
 expect_log "pi install git:github.com/example/pi-fixture@v1.0.0" "the git: source is passed to pi install"
 run_setup "git: pi package re-run exits 0" 0 install fixture-git-pkg
 expect_row fixture-git-pkg "already set up" "pi list shows the git: package"
+
+# 7d. A Pi Roam plugin. pi_roam_apply_count prints how many times pi-roam apply ran.
+pi_roam_apply_count() { grep -c '^pi-roam apply' "$LOG" || true; }
+ROAM_TARGET="$ROAM_DIR/roam-fixture"
+# Not installed: the plugin is copied without the pi agent folder or pi, and a hint replaces apply.
+OUT="$WORK/out-roam-1.txt"
+PATH="$NOPI:/usr/bin:/bin:/usr/sbin:/sbin" PI_CODING_AGENT_DIR="$WORK/no-pi-agent" PI_ROAM_BIN="$WORK/no-pi-roam" \
+    "$SETUP" install roam-fixture > "$OUT" 2>&1 || { echo "FAIL: roam plugin install exited non-zero" >&2; cat "$OUT" >&2; exit 1; }
+echo "ok: Pi Roam plugin installs with no pi agent folder and no pi"
+[[ -f "$ROAM_TARGET/roam/plugin.json" && -f "$ROAM_TARGET/package.json" ]] || { echo "FAIL: the plugin was not copied to $ROAM_TARGET" >&2; exit 1; }
+[[ ! -e "$WORK/no-pi-agent" ]] || { echo "FAIL: a Roam plugin install created the pi agent folder" >&2; exit 1; }
+[[ "$(stat -f %Lp "$ROAM_DIR")" == 700 ]] || { echo "FAIL: $ROAM_DIR is not mode 0700" >&2; ls -ld "$ROAM_DIR" >&2; exit 1; }
+echo "ok: the plugins folder was created with mode 0700"
+grep -q "^roam-fixture	" "$ROAM_DIR/.fresh-start-state" || { echo "FAIL: no state line for roam-fixture" >&2; exit 1; }
+echo "ok: the plugin's hash is recorded"
+expect_text "Pi Roam is not installed" "a missing Pi Roam gives a hint"
+[[ "$(pi_roam_apply_count)" == 0 ]] || { echo "FAIL: pi-roam apply ran without Pi Roam" >&2; exit 1; }
+[[ -z "$(grep '^npm .*roam-fixture' "$LOG" || true)" ]] || { echo "FAIL: npm ran for a plugin without dependencies" >&2; exit 1; }
+echo "ok: no npm run for a plugin without dependencies"
+export PI_ROAM_BIN="$SHIMS/pi-roam"
+# Up to date, and a Finder .DS_Store in the copy changes nothing: no apply.
+touch "$ROAM_TARGET/.DS_Store" "$ROAM_TARGET/roam/.DS_Store"
+run_setup "Roam plugin re-run exits 0" 0 install roam-fixture
+expect_row roam-fixture "up to date" "the Roam plugin is up to date despite .DS_Store"
+[[ "$(pi_roam_apply_count)" == 0 ]] || { echo "FAIL: pi-roam apply ran although nothing changed" >&2; exit 1; }
+echo "ok: no apply when nothing changed"
+# A repository change updates the copy, and the running Pi Roam applies it once.
+printf 'export const fixture = "v2";\n' > "$FIXTURES/roam-fixture/roam/plugin.ts"
+run_setup "Roam plugin update exits 0" 0 update
+expect_row roam-fixture "updated" "update covers Roam plugins"
+expect_row pi-roam "applied" "the running Pi Roam applied the change"
+[[ "$(pi_roam_apply_count)" == 1 ]] || { echo "FAIL: pi-roam apply ran $(pi_roam_apply_count) times, expected 1" >&2; exit 1; }
+grep -Fq 'v2' "$ROAM_TARGET/roam/plugin.ts" || { echo "FAIL: the plugin copy was not updated" >&2; exit 1; }
+# A local edit is kept, and nothing is applied.
+printf '// my edit\n' >> "$ROAM_TARGET/roam/plugin.ts"
+printf 'export const fixture = "v3";\n' > "$FIXTURES/roam-fixture/roam/plugin.ts"
+run_setup "Roam plugin with a local edit exits 0" 0 install roam-fixture
+expect_row roam-fixture "local changes, kept" "a local edit in the Roam plugin is kept"
+grep -Fq 'my edit' "$ROAM_TARGET/roam/plugin.ts" || { echo "FAIL: the local edit was replaced" >&2; exit 1; }
+[[ "$(pi_roam_apply_count)" == 1 ]] || { echo "FAIL: pi-roam apply ran for a kept plugin" >&2; exit 1; }
+echo "ok: no apply for a kept plugin"
+# --force replaces it; Pi Roam is not running, so a hint replaces apply.
+PI_ROAM_MODE=stopped run_setup "forced Roam plugin with Pi Roam stopped exits 0" 0 install roam-fixture --force
+expect_row roam-fixture "overwritten" "--force replaces the edited Roam plugin"
+expect_text "Pi Roam is not running" "a stopped Pi Roam gives a hint"
+[[ "$(pi_roam_apply_count)" == 1 ]] || { echo "FAIL: pi-roam apply ran while Pi Roam was stopped" >&2; exit 1; }
+echo "ok: no apply while Pi Roam is stopped"
+unset PI_ROAM_BIN
 SETUP="$ROOT/setup"
 
 # 7. Nothing was run that can change the machine outside the temporary folders.
-unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp |npm install -g |npm (ci|install) --omit=dev )' "$LOG" || true)"
+unexpected="$(grep -vE '^(curl |git clone |pi (list|install )|gh auth status|cp |npm install -g |npm (ci|install) --omit=dev |pi-roam (status|apply)$)' "$LOG" || true)"
 [[ -z "$unexpected" ]] || { echo "FAIL: unexpected commands ran:" >&2; echo "$unexpected" >&2; exit 1; }
 echo "ok: only the expected shims were called"
 
