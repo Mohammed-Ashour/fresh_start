@@ -17,6 +17,18 @@ PI_ROAM_APP="${PI_ROAM_APP:-/Applications/Pi Roam.app}"
 PI_ROAM_CMD=()
 # Extensions that were replaced. An installed copy is removed so it does not load next to its replacement.
 RETIRED_EXTENSIONS="auto-mode"
+# Third-party pi packages that a catalog item replaced, one per line: "replacement label source...". A pi
+# package that `pi list` shows at one of the sources (with or without an @ref) is removed with `pi remove`
+# once the replacement is installed, or in a dry run planned. See retire_pi_packages.
+RETIRED_PI_PACKAGES='
+mistral-vibe pi-vibe-acp git:github.com/huaxel/pi-vibe-acp npm:@juanbenjumea/pi-vibe-acp
+'
+# Pi Roam plugin sources that a catalog item replaced, one per line: "replacement folder plugin". A source
+# whose folder path ends in /<folder>, or that provides <plugin>, is removed with `pi-roam plugin remove`
+# once the replacement is installed, or in a dry run planned. See retire_roam_sources.
+RETIRED_ROAM_SOURCES='
+mistral-vibe-roam mistral-vibe-models local.mistral-vibe-models
+'
 
 # Junk that is never hashed or copied: Finder metadata, Python caches, and installed npm dependencies.
 # A Finder .DS_Store in an installed copy is therefore not a local change, and a node_modules folder in
@@ -92,11 +104,17 @@ pi_notify() {
 }
 
 # pi_notifies_pi INDEX: 0 for an item whose change asks for /reload in pi (extensions, prompts, skills,
-# packages), which the pi migrations are for.
+# packages), which the pi migrations are for. pi_notifies_roam INDEX: 0 for a Pi Roam plugin.
 pi_notifies_pi() {
     local k
     k="$(kind_index "${C_KIND[$1]}")" || return 1
     [[ "${K_NOTIFY[k]}" == pi ]]
+}
+
+pi_notifies_roam() {
+    local k
+    k="$(kind_index "${C_KIND[$1]}")" || return 1
+    [[ "${K_NOTIFY[k]}" == roam ]]
 }
 
 # The item being copied, for pi_staging_cleanup: its staged copy, the old copy moved aside, and the target.
@@ -431,6 +449,165 @@ pi_migrations() {
         [[ "${C_KIND[i]}" == pi-extension ]] && migrate_file_to_folder "$i"
     done
     return 0
+}
+
+# replacement_ready NAME: 0 when the catalog item NAME is installed, or in a dry run in this run's plan.
+# setup retires what it replaced after the plan ran, so a failed install never removes the old one.
+replacement_ready() {
+    local i target
+    i="$(catalog_index "$1")" || return 1
+    if [[ "$DRY_RUN" == true ]] && pi_planned "$i"; then return 0; fi
+    case "${C_FAMILY[i]}" in
+        copy)
+            target="$(pi_target_dir "${C_KIND[i]}")/$(pi_item_name "$i")"
+            [[ -e "$target" || -L "$target" ]]
+            ;;
+        package) [[ "$(pi_package_state "$i")" == installed ]] ;;
+        *) system_installed "$i" ;;
+    esac
+}
+
+# retire_pi_packages: removes the third-party pi packages in RETIRED_PI_PACKAGES whose replacement is ready,
+# so two providers for the same models do not load side by side. `pi list` prints one source per indented
+# line ("  git:github.com/huaxel/pi-vibe-acp@v1.2.0"); a source matches with or without an @ref. A failed
+# `pi remove` is a warning: the old package keeps working next to its replacement.
+retire_pi_packages() {
+    local line replacement label sources base listing="" listed=false source log
+    command -v pi >/dev/null 2>&1 || return 0
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        read -r replacement label sources <<< "$line"
+        replacement_ready "$replacement" || continue
+        if [[ "$listed" == false ]]; then
+            listing="$(pi list 2>/dev/null </dev/null | awk 'NF { print $1 }')" || listing=""
+            listed=true
+        fi
+        while IFS= read -r source; do
+            [[ -n "$source" ]] || continue
+            for base in $sources; do
+                [[ "$source" == "$base" || "$source" == "$base@"* ]] || continue
+                if [[ "$DRY_RUN" == true ]]; then
+                    ui_row "-" "$UI_YELLOW" "$label" "would remove" "replaced by $replacement; pi remove $source"
+                elif log="$(pi remove "$source" 2>&1 </dev/null)"; then
+                    PI_CHANGED=true
+                    ui_row "-" "$UI_YELLOW" "$label" "removed" "replaced by $replacement"
+                else
+                    ui_warn "pi remove $source failed, so $label still loads next to $replacement. Retry: pi remove $source"
+                    printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
+                fi
+                break
+            done
+        done <<< "$listing"
+    done <<< "$RETIRED_PI_PACKAGES"
+}
+
+# roam_source_entries JSON: prints "source<TAB>path<TAB>plugin,plugin" for each source that
+# `pi-roam plugin sources --json` reports, such as {"v":1,"sources":[{"source":"dir:/Users/me/x","label":
+# "~/x",...,"running":{"kind":"dir","path":"/Users/me/x"},...,"plugins":["local.x"],...}]}. The path is the
+# folder of a dir: source, else the running path when there is one.
+roam_source_entries() {
+    printf '%s' "$1" | awk '{
+        n = split($0, parts, /"source":"/)
+        for (k = 2; k <= n; k++) {
+            chunk = parts[k]
+            source = substr(chunk, 1, index(chunk, "\"") - 1)
+            path = ""
+            if (substr(source, 1, 4) == "dir:") path = substr(source, 5)
+            else if (match(chunk, /"path":"[^"]*"/)) path = substr(chunk, RSTART + 8, RLENGTH - 9)
+            plugins = ""
+            if (match(chunk, /"plugins":\[[^\]]*\]/)) {
+                plugins = substr(chunk, RSTART + 11, RLENGTH - 12)
+                gsub(/"/, "", plugins)
+            }
+            print source "\t" path "\t" plugins
+        }
+    }'
+}
+
+# The folders retire_roam_folder_hint already named in this run.
+ROAM_HINTED_FOLDERS=""
+
+# retire_roam_folder_hint PATH: the removed source's folder stays on disk (it may hold the user's own
+# changes); says where it is and how big, so the user can delete it.
+retire_roam_folder_hint() {
+    local path="$1" size shown remove
+    [[ -n "$path" && -d "$path" ]] || return 0
+    case "$ROAM_HINTED_FOLDERS" in *"|$path|"*) return 0 ;; esac
+    ROAM_HINTED_FOLDERS="$ROAM_HINTED_FOLDERS|$path|"
+    size="$(du -sh "$path" 2>/dev/null | awk '{ print $1 }')"
+    shown="${path/#$HOME/~}"
+    # A ~ only expands unquoted, so a path with spaces is shown in full and quoted.
+    if [[ "$shown" == *[[:space:]]* ]]; then remove="rm -rf '$path'"; else remove="rm -rf $shown"; fi
+    ui_note "      Its folder is still on disk: $shown (${size:-size unknown}). Delete it when you no longer need it: $remove"
+}
+
+# retire_roam_pi NAME RULES: removes the sources of the running Pi NAME that match RULES (lines of
+# "replacement folder plugin" from RETIRED_ROAM_SOURCES).
+retire_roam_pi() {
+    local pi_name="$1" rules="$2" json entries source path plugins replacement folder plugin detail log
+    if ! json="$("${PI_ROAM_CMD[@]}" plugin sources --json --pi "$pi_name" 2>/dev/null </dev/null)" \
+        || [[ "$json" != *'"sources":['* ]]; then
+        ui_warn "Could not read the plugin sources of Pi $pi_name (pi-roam plugin sources --json), so replaced plugin sources were not checked."
+        return 0
+    fi
+    entries="$(roam_source_entries "$json")"
+    while IFS=$'\t' read -r source path plugins; do
+        [[ -n "$source" ]] || continue
+        while read -r replacement folder plugin; do
+            [[ -n "$replacement" ]] || continue
+            [[ "${path%/}" == */"$folder" || ",$plugins," == *",$plugin,"* ]] || continue
+            detail="replaced by $replacement (Pi $pi_name)"
+            if [[ "$DRY_RUN" == true ]]; then
+                ui_row "-" "$UI_YELLOW" "$folder" "would remove" "$detail"
+            elif log="$("${PI_ROAM_CMD[@]}" plugin remove "$source" --pi "$pi_name" 2>&1 </dev/null)"; then
+                ui_row "-" "$UI_YELLOW" "$folder" "removed" "$detail"
+                retire_roam_folder_hint "$path"
+            else
+                ui_warn "pi-roam plugin remove $source --pi $pi_name failed, so $folder still loads next to $replacement. Remove it on Pi Roam's Plugins page."
+                printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
+            fi
+            break
+        done <<< "$rules"
+    done <<< "$entries"
+}
+
+# retire_roam_sources: removes the Pi Roam plugin sources in RETIRED_ROAM_SOURCES whose replacement is
+# ready, from every running Pi. Only a running Pi can list and remove its sources; a stopped one gets a
+# hint, and the next run checks it again. The source's folder is never deleted. Nothing here fails the run.
+retire_roam_sources() {
+    local line replacement folder plugin rules="" folders="" code=0 pis name state status waiting=""
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        read -r replacement folder plugin <<< "$line"
+        replacement_ready "$replacement" || continue
+        rules="$rules$replacement $folder $plugin"$'\n'
+        folders="${folders:+$folders, }$folder"
+    done <<< "$RETIRED_ROAM_SOURCES"
+    [[ -n "$rules" ]] || return 0
+    # Without a usable pi-roam CLI no source can be registered; roam_apply reports a bad PI_ROAM_BIN.
+    pi_roam_command || return 0
+    if pis="$(roam_pis)"; then
+        while IFS=$'\t' read -r name state; do
+            [[ -n "$name" ]] || continue
+            if [[ "$state" == running ]]; then
+                retire_roam_pi "$name" "$rules"
+            else
+                waiting="${waiting:+$waiting, }$name ($state)"
+            fi
+        done <<< "$pis"
+    else
+        # A CLI without `list`: the default Pi's status decides, as in roam_apply.
+        code=0
+        status="$("${PI_ROAM_CMD[@]}" status 2>/dev/null </dev/null)" || code=$?
+        if [[ $code -eq 0 && "$status" != "not running"* ]]; then
+            retire_roam_pi default "$rules"
+        else
+            waiting="default (not running)"
+        fi
+    fi
+    if [[ -n "$waiting" ]]; then
+        ui_note "Pi Roam is not running for: $waiting. The replaced plugin source ($folders) is checked there on the next ./setup run."
+    fi
 }
 
 # pi_run INDEX ACTION: ACTION is install | update | overwrite | current | keep.
