@@ -26,7 +26,7 @@ ROAM_DIR="$WORK/roam-plugins"
 mkdir -p "$SHIMS" "$HOME_DIR" "$PI_DIR" "$SKILLS_DIR"
 : > "$LOG"
 
-for name in brew curl wget sudo chsh open defaults killall launchctl git npm pi gh pi-roam; do
+for name in brew curl wget sudo chsh open defaults killall launchctl git npm node pi gh pi-roam; do
     cat > "$SHIMS/$name" <<SHIM
 #!/bin/bash
 echo "$name \$*" >> "$LOG"
@@ -48,7 +48,20 @@ export PI_CODING_AGENT_DIR="$PI_DIR"
 export PI_SKILLS_DIR="$SKILLS_DIR"
 export PI_ROAM_PLUGINS_DIR="$ROAM_DIR"
 export PI_ROAM_BIN="$SHIMS/pi-roam"
-export PATH="$SHIMS:$PATH"
+export PI_ROAM_APP="$WORK/no-such-app"
+export HOMEBREW_PREFIX="$WORK/brew-absent"
+# The shims and the system folders only: no /opt/homebrew/bin, no nvm, so no real brew, npm, node or pi.
+export PATH="$SHIMS:/usr/bin:/bin:/usr/sbin:/sbin"
+# Only fakes may answer for the tools that change a machine. HOMEBREW_PREFIX points at a folder without brew,
+# so ./setup never loads a real Homebrew's shellenv (which would put /opt/homebrew/bin first on PATH), and
+# PI_ROAM_APP points at no app.
+for tool in brew npm node pi pi-roam; do
+    found="$(command -v "$tool" || true)"
+    case "$found" in
+        "" | "$WORK"/*) ;;
+        *) echo "FAIL: $tool resolves outside the sandbox: $found" >&2; exit 1 ;;
+    esac
+done
 
 LAST_OUT=""
 # expect_ok LABEL ARGS...: the command must exit 0, and a dry run must say so. Keeps the output in LAST_OUT.
@@ -111,11 +124,11 @@ expect_text() {
 }
 
 # A machine without pi or node: the pi item says how it would install, and an extension with no agent
-# folder would install after it instead of failing. PATH holds every shim except pi.
+# folder would install after it instead of failing. PATH holds every shim except pi and node.
 NOPI="$WORK/shims-without-pi"
 NO_AGENT="$WORK/no-pi-agent"
 mkdir -p "$NOPI"
-for shim in "$SHIMS"/*; do [[ "${shim##*/}" == pi ]] || cp "$shim" "$NOPI/"; done
+for shim in "$SHIMS"/*; do case "${shim##*/}" in pi|node) ;; *) cp "$shim" "$NOPI/" ;; esac; done
 PATH="$NOPI:/usr/bin:/bin:/usr/sbin:/sbin" expect_ok "install pi without pi or node" install pi --dry-run
 expect_text "Would run: npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@1.11.0"
 expect_text "Would run: brew install node"

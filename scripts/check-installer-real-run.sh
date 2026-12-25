@@ -152,7 +152,18 @@ export PI_ROAM_PLUGINS_DIR="$ROAM_DIR"
 export HOMEBREW_PREFIX="$BREW_PREFIX"
 export SHIM_LOG="$LOG" SHIM_STATE="$STATE" SHIM_DIR="$SHIMS"
 export PATH="$SHIMS:/usr/bin:/bin:/usr/sbin:/sbin"
-unset ZSH_CUSTOM
+export PI_ROAM_APP="$WORK/no-such-app"
+unset ZSH_CUSTOM PI_ROAM_BIN
+# Only fakes may answer for the tools that change a machine. HOMEBREW_PREFIX points at a folder without brew,
+# so ./setup never loads a real Homebrew's shellenv (which would put /opt/homebrew/bin first on PATH), and
+# PI_ROAM_APP points at no app.
+for tool in brew npm node pi pi-roam; do
+    found="$(command -v "$tool" || true)"
+    case "$found" in
+        "" | "$WORK"/*) ;;
+        *) echo "FAIL: $tool resolves outside the sandbox: $found" >&2; exit 1 ;;
+    esac
+done
 
 [[ -z "$(command -v brew || true)" ]] || { echo "FAIL: brew is on the test PATH" >&2; exit 1; }
 
