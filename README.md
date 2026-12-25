@@ -34,7 +34,7 @@ Run `./setup` in a terminal. It prints `Checking N items…` with a running coun
 |--------|------|
 | Groups | `↑` `↓` (or `k` `j`) move. Space ticks or unticks the whole group. `→`, `l`, or Enter opens the group. With something ticked, Enter shows the plan and asks to continue instead. `a` selects everything, `n` clears it, `q` quits. |
 | Group | `↑` `↓` (or `k` `j`) move. Space ticks one item. `←`, `h`, Esc, `b`, or Enter goes back to the groups. `a` and `n` select or clear the group, `q` quits. |
-| Filter | `/` on either screen. Type to narrow a flat list of every item whose name, category, or description contains the text (case is ignored). `↑` `↓` move, Space ticks, Backspace edits, Enter or Esc goes back to the screen you came from. Letters are filter text here, so `q`, `a`, and `n` only work again after you leave. |
+| Filter | `/` on either screen. Type to narrow a flat list of every item whose name, category, or description contains the text (case is ignored). Space is part of the text, so a phrase such as `web search` works. `↑` `↓` move, Tab ticks (as in fzf), Backspace edits, Enter or Esc goes back to the screen you came from. Letters are filter text here, so `q`, `a`, and `n` only work again after you leave. |
 
 Number keys work as shortcuts: type a number and press Enter (or Space) to toggle that group, or that item in an open group, and `o7` then Enter opens group 7. Home, End, Page Up and Page Down jump through a long list, and a list taller than the terminal scrolls to keep the cursor in view. With [fzf](https://github.com/junegunn/fzf) on `PATH`, `f` opens `fzf --multi` over every item and ticks what you choose there; set `FRESH_START_PICKER=builtin` to turn that off. The built-in filter needs nothing installed.
 

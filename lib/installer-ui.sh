@@ -111,8 +111,9 @@ pick_clip_v() {
 #   group   one line per item of the open group: cursor, number, [x] [ ], name, description, status.
 #           Up/Down move; Space ticks the item; Left (h), Esc, b or Enter go back; a and n tick all or none
 #           of the group; q quits.
-#   filter  / on either screen: typing narrows a flat list of every item whose name, category or
-#           description contains the text. Up/Down move, Space ticks, Backspace edits, Enter or Esc leave.
+#   filter  / on either screen: typing (Space included) narrows a flat list of every item whose name,
+#           category or description contains the text. Up/Down move, Tab ticks, Backspace edits, Enter or
+#           Esc leave.
 # A number then Enter (or Space) toggles that group or item; o<n> then Enter opens group n. With fzf on
 # PATH, f opens fzf --multi over every item, unless FRESH_START_PICKER=builtin.
 #
@@ -313,7 +314,7 @@ pick_draw_filter() {
     pick_fit_top "$PICK_TOP_F" "$PICK_CUR_F" "$nmatch"
     PICK_TOP_F=$PICK_FIT
     pick_title "$PICK_TITLE > Filter" "$PICK_TOP_F" "$nmatch"
-    pick_keyline "type to filter" "↑↓ move" "Space tick" "Backspace edit" "Enter or Esc done"
+    pick_keyline "type to filter" "↑↓ move" "Tab tick" "Backspace edit" "Enter or Esc done"
     text="/$PICK_QUERY"
     if [[ $nmatch -eq 0 ]]; then
         text="${text}_    no item matches"
@@ -394,8 +395,8 @@ pick_read_escape() {
     esac
 }
 
-# pick_read_key: sets PICK_KEY to UP DOWN LEFT RIGHT HOME END PGUP PGDN ESC ENTER SPACE BS or the character
-# typed. Returns 1 at the end of input, 2 when a terminal sends nothing for a second.
+# pick_read_key: sets PICK_KEY to UP DOWN LEFT RIGHT HOME END PGUP PGDN ESC ENTER SPACE TAB BS or the
+# character typed. Returns 1 at the end of input, 2 when a terminal sends nothing for a second.
 pick_read_key() {
     local c=""
     PICK_KEY=""
@@ -410,6 +411,7 @@ pick_read_key() {
     case "$c" in
         $'\n' | $'\r') PICK_KEY=ENTER ;;
         ' ') PICK_KEY=SPACE ;;
+        $'\t') PICK_KEY=TAB ;;
         $'\177' | $'\010') PICK_KEY=BS ;;
         $'\033') pick_read_escape ;;
         *) PICK_KEY=$c ;;
@@ -497,7 +499,7 @@ pick_number_key() {
 
 pick_unknown_key() {
     case "$PICK_KEY" in
-        "" | ESC | LEFT | RIGHT | ENTER | SPACE | BS) ;;
+        "" | ESC | LEFT | RIGHT | ENTER | SPACE | TAB | BS) ;;
         [[:print:]]) PICK_MSG="Unknown key: $PICK_KEY" ;;
     esac
 }
@@ -573,7 +575,8 @@ pick_key_filter() {
         ENTER | ESC) PICK_VIEW=$PICK_FROM ;;
         BS) PICK_QUERY=${PICK_QUERY%?}; pick_filter_match ;;
         $'\025') PICK_QUERY=""; pick_filter_match ;;
-        SPACE) [[ $n -gt 0 ]] && pick_toggle_item "${PICK_MATCH[PICK_CUR_F]}" ;;
+        TAB) [[ $n -gt 0 ]] && pick_toggle_item "${PICK_MATCH[PICK_CUR_F]}" ;;
+        SPACE) PICK_QUERY="$PICK_QUERY "; pick_filter_match ;;
         LEFT | RIGHT | "") ;;
         [[:print:]]) PICK_QUERY="$PICK_QUERY$PICK_KEY"; pick_filter_match ;;
     esac
