@@ -5,7 +5,8 @@
 # Runs the help, list, and dry-run commands for every category and every catalog item, in temporary
 # HOME, Pi agent, and skills folders. Commands that could change the machine (brew, curl, sudo, chsh,
 # git, pi, npm, pi-roam, ...) are shimmed: they log and fail, so an accidental call fails this check. Only
-# the read-only probes `brew list --cask`, `gh auth status`, `pi list` and `pi-roam list --json` may run.
+# the read-only probes `brew list --cask`, `gh auth status`, `pi list`, `pi-roam list --json` and
+# `pi-roam plugin sources --json` may run.
 # Afterwards the temporary folders must still be empty. Fixture items (npm dependencies, a git: package, a
 # Pi Roam plugin) run from a sandbox copy of setup and lib/ with scripts/fixtures/installer/catalog.tsv.
 #
@@ -34,10 +35,20 @@ echo "$name \$*" >> "$LOG"
 # \`gh auth status\` (signed out). A real gh would write ~/.local/state/gh/device-id.
 if [[ "$name" == brew && "\$1" == list ]]; then exit 1; fi
 if [[ "$name" == gh && "\$1" == auth && "\$2" == status ]]; then exit 1; fi
-# pi list is read-only: it prints the configured packages, and none are configured here.
-if [[ "$name" == pi && "\$1" == list ]]; then exit 0; fi
+# pi list is read-only: it prints the configured packages, none unless FAKE_PI_LIST names some.
+if [[ "$name" == pi && "\$1" == list ]]; then
+    for package in \${FAKE_PI_LIST:-}; do printf '  %s\n' "\$package"; done
+    exit 0
+fi
 # pi-roam list is read-only; one Pi, running.
 if [[ "$name" == pi-roam && "\$1 \$2" == "list --json" ]]; then echo '{"v":1,"pis":[{"name":"default","state":"running"}]}'; exit 0; fi
+# pi-roam plugin sources is read-only: no sources unless FAKE_ROAM_SOURCES holds the JSON.
+if [[ "$name" == pi-roam && "\$1 \$2 \$3" == "plugin sources --json" ]]; then
+    sources='{"v":1,"sources":[]}'
+    [[ -z "\${FAKE_ROAM_SOURCES:-}" ]] || sources="\$FAKE_ROAM_SOURCES"
+    printf '%s\n' "\$sources"
+    exit 0
+fi
 exit 97
 SHIM
     chmod +x "$SHIMS/$name"
@@ -170,11 +181,26 @@ ROOT="$ROOT_SAVED"
 [[ "$(cd "$REPO" && find . | LC_ALL=C sort)" == "$repo_before" ]] || { echo "FAIL: a fixture dry run changed the sandbox repository" >&2; exit 1; }
 echo "ok: fixture dry runs left the sandbox repository unchanged"
 
+# Replaced third-party plugins: with pi-vibe-acp in pi list and the mistral-vibe-models source in Pi Roam, a
+# dry run of their replacements says it would remove them, and only the read-only probes run (any pi remove
+# or pi-roam plugin remove would fail the command-log check below).
+FAKE_PI_LIST="git:github.com/huaxel/pi-vibe-acp@0123abc npm:pi-web-access@0.48.0" \
+    expect_ok "mistral-vibe with pi-vibe-acp configured" install mistral-vibe --dry-run
+expect_text "would remove"
+expect_text "pi remove git:github.com/huaxel/pi-vibe-acp@0123abc"
+FAKE_ROAM_SOURCES='{"v":1,"sources":[{"source":"dir:/Users/x/.local/share/pi-roam-sources/mistral-vibe-models","label":"~/.local/share/pi-roam-sources/mistral-vibe-models","running":{"kind":"dir","path":"/Users/x/.local/share/pi-roam-sources/mistral-vibe-models"},"plugins":["local.mistral-vibe-models"],"state":{"kind":"ready"}}]}' \
+    expect_ok "mistral-vibe-roam with the mistral-vibe-models source" install mistral-vibe-roam --dry-run
+expect_text "mistral-vibe-models"
+expect_text "would remove"
+FAKE_PI_LIST="git:github.com/huaxel/pi-vibe-acp" expect_ok "pi-vibe-acp without its replacement" install latest-model --dry-run
+if grep -q "pi-vibe-acp" "$LAST_OUT"; then echo "FAIL: pi-vibe-acp is retired although mistral-vibe is neither installed nor planned" >&2; cat "$LAST_OUT" >&2; exit 1; fi
+echo "ok: pi-vibe-acp stays without its replacement"
+
 expect_fail 2 install not-a-real-item --dry-run
 expect_fail 2 --dry-run
 expect_fail 2 list not-a-category
 
-unexpected="$(grep -vE '^(brew list --cask |gh auth status|pi list$|pi --version$|pi-roam list --json$)' "$LOG" || true)"
+unexpected="$(grep -vE '^(brew list --cask |gh auth status|pi list$|pi --version$|pi-roam list --json$|pi-roam plugin sources --json --pi [a-z]+$)' "$LOG" || true)"
 if [[ -n "$unexpected" ]]; then
     echo "FAIL: dry run called commands that can change the machine:" >&2
     echo "$unexpected" >&2
