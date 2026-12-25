@@ -180,6 +180,12 @@ expect_log "curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/i
 [[ ! -e "$BREW_PREFIX/bin/brew" ]] || { echo "FAIL: a brew binary appeared" >&2; exit 1; }
 echo "ok: no shellenv line was appended to .zprofile"
 
+# 1b. Probes: macOS ships /bin/zsh and the /usr/bin/git stub, which are not the brew formulas.
+OUT="$WORK/out-probes.txt"
+PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/setup" list core > "$OUT" 2>&1 || { echo "FAIL: list core exited non-zero" >&2; cat "$OUT" >&2; exit 1; }
+expect_row zsh "not installed" "macOS /bin/zsh does not count as the zsh formula"
+expect_row git "not installed" "the /usr/bin/git stub does not count as the git formula"
+
 # 2. Oh My Zsh and Powerlevel10k from downloaded scripts; a config file without a trailing newline.
 printf 'font-size = 14' > "$HOME_DIR/ghostty-config.tmp"
 mkdir -p "$HOME_DIR/.config/ghostty"

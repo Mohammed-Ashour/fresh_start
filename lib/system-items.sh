@@ -82,6 +82,20 @@ brew_refresh_once() {
     brew update || ui_warn "brew update failed; continuing with the installed metadata"
 }
 
+# formula_present COMMAND: 0 when COMMAND is on PATH outside the macOS system folders. /usr/bin/git (a
+# Command Line Tools stub that opens an install dialog) and /bin/zsh ship with macOS, so they do not
+# count as the formula being installed.
+formula_present() {
+    local path
+    while IFS= read -r path; do
+        case "$path" in
+            /usr/bin/*|/bin/*|/usr/sbin/*|/sbin/*) ;;
+            *) return 0 ;;
+        esac
+    done < <(type -ap "$1" 2>/dev/null)
+    return 1
+}
+
 cask_present() {
     local probe="${C_PROBE[$1]}"
     [[ -n "$probe" && -e "$probe" ]] && return 0
@@ -92,7 +106,7 @@ cask_present() {
 system_installed() {
     local i=$1 name="${C_NAME[$1]}"
     case "${C_KIND[i]}" in
-        formula) command -v "${C_PROBE[i]}" >/dev/null 2>&1 ;;
+        formula) formula_present "${C_PROBE[i]}" ;;
         cask) cask_present "$i" ;;
         config) [[ -f "$(expand_home "${C_PROBE[i]}")" ]] ;;
         special-function) "special_${name//-/_}_installed" "$i" ;;
