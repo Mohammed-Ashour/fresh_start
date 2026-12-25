@@ -6,6 +6,7 @@
 //   USE_TOOL:<name>            call bridge tool <name> with {"n":1}; reply "tool-result:<text>"
 //   USE_TOOLS:<a>,<b>          call several tools in parallel
 //   CHAIN:<name>               call <name>, then call it again once (two parks in one prompt)
+//   CALL_TOOL:<name>           call <name> through the bridge's call_tool meta tool
 //   SLOW                       stream "." every 30 ms until cancelled
 //   COMPACT                    report a Vibe compaction and wait
 //   anything else              thought + "reply <n>: <last line>"
@@ -103,7 +104,11 @@ async function runPrompt(s, blocks, prompt) {
     const parallel = text.match(/USE_TOOLS:([\w,-]+)/);
     const single = text.match(/USE_TOOL:([\w-]+)/);
     const chain = text.match(/CHAIN:([\w-]+)/);
-    if (parallel) {
+    const meta = text.match(/CALL_TOOL:([\w-]+)/);
+    if (meta) {
+      const result = await callTool(s, "call_tool", { name: meta[1], arguments: { n: 5 } }, prompt);
+      update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `meta-result:${result}` } });
+    } else if (parallel) {
       const results = await Promise.all(parallel[1].split(",").map((name) => callTool(s, name, { n: 1 }, prompt)));
       update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `tool-results:${results.join("|")}` } });
     } else if (chain) {
@@ -144,6 +149,7 @@ const handlers = {
     };
   },
   async "_auth/status"() {
+    log("auth");
     return { authenticated: process.env.FAKE_SIGNED_OUT !== "1" };
   },
   async "session/new"(p) {

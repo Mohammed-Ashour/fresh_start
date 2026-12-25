@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpConnection, abortError, type AcpConfigOption, type AcpContent, type AcpPromptResult, type AcpUpdate } from "./acp.ts";
 import { Bridge, bridgeToolFromTitle, toolFingerprint, type BridgeResult, type BridgeTool, type McpContent, type Park } from "./bridge.ts";
-import { findVibeAcp, removeTree, stageHome, vibeEnv, type StagedHome } from "./home.ts";
+import { findVibeAcp, removeTree, resolveVibeHome, stageHome, vibeEnv, type StagedHome } from "./home.ts";
 import {
   PromptBuilder, fingerprint, ignorable, isPrefix, renderDelta, renderReplay, resultContent, steeringContent, toolNote,
 } from "./transcript.ts";
@@ -45,7 +45,7 @@ export interface PoolOptions {
   clientVersion?: string;
   /** Source Vibe home to stage from (default `$VIBE_HOME` or `~/.vibe`). */
   sourceHome?: string;
-  /** Reap a conversation's idle process after this long (min 60 s). Default 15 min or `MISTRAL_VIBE_IDLE_MS`. */
+  /** Reap a conversation's idle process after this long. Default 15 min, or `MISTRAL_VIBE_IDLE_MS` (min 60 s). */
   idleMs?: number;
   /** Keep one warm spare process. Default on; `MISTRAL_VIBE_SPARE=0` turns it off. */
   spare?: boolean;
@@ -172,8 +172,9 @@ export class VibePool {
   constructor(options: PoolOptions = {}) {
     this.options = options;
     this.env = options.env ?? process.env;
-    const idle = options.idleMs ?? envNumber(this.env, "MISTRAL_VIBE_IDLE_MS") ?? DEFAULT_IDLE_MS;
-    this.idleMs = Math.max(idle, 60_000);
+    // The env setting cannot go below a minute; the option (tests, embedders) is taken as given.
+    const fromEnv = envNumber(this.env, "MISTRAL_VIBE_IDLE_MS");
+    this.idleMs = Math.max(options.idleMs ?? (fromEnv !== undefined ? Math.max(fromEnv, 60_000) : DEFAULT_IDLE_MS), 10);
     this.spareOn = options.spare ?? this.env.MISTRAL_VIBE_SPARE !== "0";
   }
 
@@ -183,7 +184,7 @@ export class VibePool {
 
   private stagedHome(): StagedHome {
     if (!this.home) {
-      this.home = stageHome({ sourceHome: this.options.sourceHome, compactThresholds: this.options.compactThresholds?.() });
+      this.home = stageHome({ sourceHome: this.options.sourceHome ?? resolveVibeHome(this.env), compactThresholds: this.options.compactThresholds?.() });
     }
     return this.home;
   }
@@ -608,6 +609,8 @@ export class VibePool {
   private async runTurn(request: TurnRequest): Promise<TurnResult> {
     if (this.closed) throw new Error("The Mistral Vibe pool is closed.");
     request.signal?.throwIfAborted();
+    // The next spare is primed for what this conversation uses.
+    this.lastWarm = { model: request.model, thinking: request.thinking, mode: request.mode, tools: request.tools };
     const messages = request.messages.filter((m) => !ignorable(m));
     const fps = messages.map(fingerprint);
     let worker = this.workers.get(request.key);
@@ -656,6 +659,7 @@ export class VibePool {
     }
 
     const w = worker!;
+    this.log("turn", { key: request.key, path, tools: request.tools.length, messages: messages.length });
     w.sink = request;
     request.onStage?.(path === "resume" ? "thinking" : "starting");
     if (w.timer) clearTimeout(w.timer);
