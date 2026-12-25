@@ -48,6 +48,7 @@ jobs:
               - 'scripts/check-installer-dry-run.sh'
               - 'scripts/check-installer-real-run.sh'
               - 'scripts/check-picker.sh'
+              - 'scripts/fixtures/**'
               - '.github/workflows/ci.yml'
             extensions:
               - 'pi-extensions/**'
