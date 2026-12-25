@@ -1,7 +1,7 @@
 // The Pi adapter: provider registration, lifecycle hooks, and a real Pi AgentSession end to end
 // (Pi's agent loop places a steer typed during a tool after its result; Vibe must see it).
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
@@ -27,7 +27,10 @@ function setup(t) {
   const box = sandbox(t);
   const cache = join(box.root, "cache");
   mkdirSync(cache, { recursive: true });
-  writeFileSync(join(cache, "models.json"), JSON.stringify({ at: Date.now(), source: "test", models: [{ id: "fake-one", name: "Fake One", levels: ["off", "low", "high"], contextWindow: 128000 }] }));
+  writeFileSync(join(cache, "models.json"), JSON.stringify({ at: Date.now(), source: "test", models: [
+    { id: "fake-one", name: "Fake One", levels: ["off", "low", "high"], contextWindow: 128000 },
+    { id: "fake-two", name: "Fake Two", levels: ["low", "high", "max"], contextWindow: 128000 },
+  ] }));
   useEnv(t, {
     VIBE_ACP_BIN: fakeAgent, VIBE_HOME: box.source, MISTRAL_VIBE_CACHE_DIR: cache, FAKE_LOG: box.log, MISTRAL_VIBE_SPARE: "0",
     PI_CODING_AGENT_DIR: join(box.root, "agent"),
@@ -49,7 +52,7 @@ test("registers the mistral-vibe provider with cached models and never lets Pi w
     getThinkingLevel: () => "high",
   });
   assert.equal(provider.id, "mistral-vibe");
-  assert.deepEqual(provider.getModels().map((m) => m.id), ["fake-one"]);
+  assert.deepEqual(provider.getModels().map((m) => m.id), ["fake-one", "fake-two"]);
   for (const name of ["session_start", "model_select", "thinking_level_select", "session_shutdown", "cache_warming_decision"]) {
     assert.ok(handlers.has(name), name);
   }
@@ -127,4 +130,71 @@ test("real Pi AgentSession: a steer typed while a Vibe-requested tool runs reach
   assert.equal(results.length, 1);
   assert.match(results[0].text, /^probe-ok[\s\S]*STEER-TOKEN/, "the steer rode on the tool result into the running Vibe prompt");
   assert.deepEqual(errors, []);
+});
+
+/** A real Pi AgentSession on the fake vibe-acp. `manager` lets a test reopen the same session. */
+async function piSession(t, box, { manager, tools = [], systemPrompt = "Test system prompt" } = {}) {
+  const root = process.env.PI_CODING_AGENT_DIR;
+  const pi = await import(pathToFileURL(join(packageDir, "dist/index.js")));
+  let extensions;
+  const loader = {
+    getExtensions: () => extensions,
+    getSkills: () => ({ skills: [], diagnostics: [] }), getPrompts: () => ({ prompts: [], diagnostics: [] }),
+    getThemes: () => ({ themes: [], diagnostics: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
+    getSystemPrompt: () => systemPrompt, getSystemPromptSource: () => undefined, getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [],
+    extendResources() {},
+    reload: async () => { extensions = await pi.discoverAndLoadExtensions([extDir], root, root); },
+  };
+  await loader.reload();
+  const runtime = await pi.ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null, modelsStorePath: join(root, "models-cache.json"), refreshOnCreate: false });
+  for (const { provider } of extensions.runtime.pendingNativeProviderRegistrations) runtime.registerNativeProvider(provider);
+  await runtime.refresh({ allowNetwork: false });
+  const sessionManager = manager ?? pi.SessionManager.inMemory(root);
+  const { session } = await pi.createAgentSession({
+    cwd: root, agentDir: root, modelRuntime: runtime, model: runtime.getModel("mistral-vibe", "fake-one"), resourceLoader: loader,
+    sessionManager,
+    settingsManager: pi.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off" }),
+    tools: tools.map((tool) => tool.name), customTools: tools, sessionStartEvent: { type: "session_start", reason: manager ? "resume" : "startup" },
+  });
+  t.after(() => session.dispose());
+  await session.bindExtensions({ mode: "print", onError: () => {} });
+  return { pi, session, runtime, sessionManager };
+}
+
+test("real Pi AgentSession: a model switch mid-conversation reaches Vibe as a system prompt update", async (t) => {
+  const box = setup(t);
+  const { session, runtime } = await piSession(t, box);
+  await session.prompt("first", { source: "rpc" });
+  await session.setModel(runtime.getModel("mistral-vibe", "fake-two"));
+  await session.prompt("second", { source: "rpc" });
+  const prompts = box.events("prompt");
+  assert.equal(prompts.length, 2);
+  // Pi 1.11 patches the <model> section on a switch; 1.7 sends no patch. Whatever Pi added must reach Vibe.
+  const patches = session.messages.filter((m) => m.role === "system").slice(1);
+  const version = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")).version;
+  if (!version.startsWith("1.7.")) assert.ok(patches.length > 0, `Pi ${version} patched the system prompt`);
+  for (const patch of patches) {
+    for (const [name, value] of Object.entries(patch.sections ?? {})) {
+      assert.match(prompts[1].text, new RegExp(`<system_update>[\\s\\S]*Updated system prompt section "${name}"`));
+      if (value) assert.ok(prompts[1].text.includes(value.trim()), `section ${name} content`);
+    }
+  }
+  if (patches.length > 0) assert.match(prompts[1].text, /Fake Two[\s\S]*second/);
+  assert.equal(box.events("sessionNew").length, 1, "no rebuild");
+  assert.deepEqual(box.events("config").filter((e) => e.id === "model").map((e) => e.value), ["fake-two"]);
+});
+
+test("real Pi AgentSession: reopening the session (restart, /resume) resumes the Vibe session instead of replaying", async (t) => {
+  const box = setup(t);
+  const first = await piSession(t, box);
+  await first.session.prompt("remember PURPLE", { source: "rpc" });
+  const entries = first.sessionManager.getEntries().filter((e) => e.type === "custom" && e.customType === "mistral-vibe.session");
+  assert.equal(entries.length, 1, "the resume point is stored as a custom session entry");
+  first.session.dispose();
+  const second = await piSession(t, box, { manager: first.sessionManager });
+  await second.session.prompt("what colour?", { source: "rpc" });
+  assert.equal(box.events("sessionResume").length, 1);
+  const last = box.events("prompt").at(-1).text;
+  assert.match(last, /what colour/);
+  assert.doesNotMatch(last, /conversation_so_far/, "no replay");
 });
