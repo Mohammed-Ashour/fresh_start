@@ -200,6 +200,16 @@ plan_has_pi_work() {
     return 1
 }
 
+# A Pi Roam plugin in the plan, whatever its action.
+plan_has_roam_work() {
+    local k
+    for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
+        case "${PLAN_ACTION[k]}" in absent|ignore) continue ;; esac
+        pi_notifies_roam "${PLAN_IDX[k]}" && return 0
+    done
+    return 1
+}
+
 plan_has_work() {
     local action
     for action in "${PLAN_ACTION[@]}"; do
@@ -323,6 +333,10 @@ execute_plan() {
                 ;;
         esac
     done
+    # Third-party pi packages and Pi Roam plugin sources that a catalog item replaced go once the
+    # replacement is installed (planned, in a dry run), so a failed install never removes the old one.
+    if plan_has_pi_work; then retire_pi_packages; fi
+    if plan_has_roam_work; then retire_roam_sources; fi
 }
 
 join_list() {
