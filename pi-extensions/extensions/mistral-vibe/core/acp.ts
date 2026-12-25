@@ -111,7 +111,8 @@ export class AcpConnection {
   }
 
   start(): void {
-    if (this.child) return;
+    // Closed before it started (the pool shut down while the bridge was binding): never spawn.
+    if (this.child || this.exited) return;
     const child = spawn(this.options.command, [...(this.options.args ?? [])], {
       cwd: this.options.cwd,
       env: this.options.env,
@@ -209,7 +210,8 @@ export class AcpConnection {
   /** Terminate the process: SIGTERM, then SIGKILL after `graceMs`. Idempotent. */
   async close(graceMs = 1500): Promise<void> {
     const child = this.child;
-    if (!child || this.exited) return;
+    if (!child) { this.exited = true; return; }
+    if (this.exited) return;
     try { child.stdin?.end(); } catch { /* already closed */ }
     child.kill("SIGTERM");
     const timer = setTimeout(() => { if (!this.exited) child.kill("SIGKILL"); }, graceMs);

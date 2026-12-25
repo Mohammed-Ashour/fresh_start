@@ -1,7 +1,9 @@
 // Warm path: prewarm, spare process, idle reap with resume, background account check, no fixed sleeps.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { call, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
+import { mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { call, collect, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
 
 const until = async (check, ms = 3000) => {
   const end = Date.now() + ms;
@@ -123,4 +125,25 @@ test("closing the core stops every process", async (t) => {
   await call(vibe, model(), [user("hi")]);
   await vibe.close();
   assert.equal(vibe.pool.processCount, 0);
+});
+
+test("closing during start-up spawns nothing later and leaves no temp folders", async (t) => {
+  const box = sandbox(t);
+  const temp = join(box.root, "tmp");
+  mkdirSync(temp);
+  const saved = process.env.TMPDIR;
+  process.env.TMPDIR = temp; // the pool's staged home and cwd folders land here
+  t.after(() => { if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved; });
+  const vibe = makeCore(t, box);
+  const warming = vibe.prewarm({ model: model() });
+  await vibe.close();
+  await warming;
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(box.events("initialize").length, 0, "no vibe-acp started after close");
+  assert.equal(vibe.pool.processCount, 0);
+  assert.deepEqual(readdirSync(temp), []);
+  // A turn after close fails cleanly instead of staging a new home.
+  const events = await collect(vibe.streamSimple(model(), { messages: [user("hi")] }, { sessionId: "late" }));
+  assert.equal(events.at(-1).type, "error");
+  assert.deepEqual(readdirSync(temp), []);
 });
