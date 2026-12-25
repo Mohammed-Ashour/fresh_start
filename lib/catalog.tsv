@@ -42,6 +42,7 @@ mini-agents	pi-extensions	pi-extension	-	pi-extensions/extensions/mini-agents	pi
 permission-gate	pi-extensions	pi-extension	-	pi-extensions/extensions/permission-gate	pi	Safe mode: blocks catastrophic commands, asks only for risky ones
 share-local	pi-extensions	pi-extension	-	pi-extensions/extensions/share-local.ts	pi	/share-local: export the session to HTML
 codex-accounts	pi-extensions	pi-extension	-	pi-extensions/extensions/codex-accounts	pi	Multi-account ChatGPT/Codex sign-in, rotation, and usage
+mistral-vibe	pi-extensions	pi-extension	-	pi-extensions/extensions/mistral-vibe	pi	Mistral Vibe models over ACP: warm sessions, live steering
 commit-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/commit.md	pi	/commit: Conventional Commits for the current changes
 pr-prompt	pi-extensions	pi-prompt	-	pi-extensions/prompts/pr.md	pi	/pr: push the branch and open a pull request
 agdr-decide	pi-skills	pi-skill	-	pi-skills/skills/agdr-decide	-	-
@@ -74,3 +75,4 @@ skipper-teach	pi-skills	pi-skill	-	pi-skills/skills/skipper-teach	skipper-core	-
 skipper-test-coverage	pi-skills	pi-skill	-	pi-skills/skills/skipper-test-coverage	skipper-core	-
 unit-test-aaa	pi-skills	pi-skill	-	pi-skills/skills/unit-test-aaa	-	-
 unslop	pi-skills	pi-skill	-	pi-skills/skills/unslop	-	-
+mistral-vibe-roam	pi-roam-plugins	pi-roam-plugin	-	pi-extensions/extensions/mistral-vibe	-	Mistral Vibe models in Pi Roam over ACP: warm sessions, live steering

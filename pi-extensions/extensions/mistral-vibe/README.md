@@ -27,7 +27,18 @@ Vibe's own tools are off. Every action Vibe takes runs as a host tool call (Pi's
 
 Needs Mistral Vibe signed in (run `vibe` once) and `vibe-acp` on `PATH`, in `~/.local/bin`, or at `VIBE_ACP_BIN`.
 
-Pi:
+With the repository installer (from the repository root):
+
+```bash
+./setup install mistral-vibe            # Pi: copies this folder to ~/.pi/agent/extensions/mistral-vibe
+./setup install mistral-vibe-roam       # Pi Roam: copies this folder to ~/.config/pi/plugins/mistral-vibe-roam,
+                                        # then runs pi-roam apply for every running Pi
+./setup update                          # later: apply repository changes to unedited copies
+```
+
+Pi Roam loads `~/.config/pi/plugins` itself, so the installer needs no `pi-roam plugin install`. Do not also add this folder as a plugin source by hand: Roam would then see `local.mistral-vibe` twice.
+
+By hand instead, Pi:
 
 ```bash
 cp -R pi-extensions/extensions/mistral-vibe ~/.pi/agent/extensions/
