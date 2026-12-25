@@ -6,7 +6,7 @@ Mistral Vibe models in Pi and Pi Roam through the local `vibe-acp`, built to be 
 - **Pi Roam**: `roam/`, plugin `local.mistralvibe`, shown as **Mistral Vibe (fast ACP)**.
 - **Shared engine**: `core/`, no dependencies. Both hosts import it.
 
-Vibe's own tools are off. Every action Vibe takes runs as a host tool call (Pi's or Roam's), with the host's approvals and rendering.
+Vibe's own tools are off. Every action Vibe takes runs as a host tool call (Pi's or Roam's), with the host's approvals and rendering. See [Security](#security) for how that is enforced.
 
 ## What it fixes
 
@@ -86,7 +86,7 @@ All optional, read from the environment.
 | `MISTRAL_VIBE_IDLE_MS` | 900000 (15 min), minimum 60000 | Stop a conversation's idle process after this long |
 | `MISTRAL_VIBE_SPARE` | on | `0` turns off the spare process |
 | `MISTRAL_VIBE_NO_PREWARM` | off | `1` turns off prewarming |
-| `MISTRAL_VIBE_MODE` | Vibe's default | Vibe mode set on new sessions |
+| `MISTRAL_VIBE_MODE` | `ask` | Vibe approval mode set on new sessions. `auto-approve` is not available (the plugin turns it off) |
 | `MISTRAL_VIBE_STEER` | `inline` | `followup` always sends steering as a separate prompt; `off` reproduces the old lost-message bug (diagnostics only). Any other value warns and uses `inline` |
 | `MISTRAL_VIBE_CACHE_DIR` | `~/Library/Caches/mistral-vibe` (macOS), else `$XDG_CACHE_HOME/mistral-vibe` | Model list, prewarm hints, and Vibe's session logs (`sessions/`, 0700, pruned after 30 days) |
 | `MISTRAL_VIBE_DEBUG` | off | Path of a JSONL file (0600) for timing and turn-path events (no message content) |
@@ -98,15 +98,28 @@ Temp folders are named `mistral-vibe-home-<pid>-*` and `mistral-vibe-cwd-<pid>-*
 ```bash
 ./pi-extensions/test.sh                                   # unit tests (fake vibe-acp) + type check
 pi-extensions/extensions/mistral-vibe/tests/roam.sh       # Roam plugin check, type check and tests with the app's Node
-MISTRAL_VIBE_LIVE=1 node pi-extensions/extensions/mistral-vibe/tests/live-smoke.mjs   # 3 tiny prompts, real vibe-acp
+MISTRAL_VIBE_LIVE=1 node pi-extensions/extensions/mistral-vibe/tests/live-smoke.mjs   # tiny prompts and one file read, real vibe-acp
 ```
 
-`tests/roam.sh` copies the folder to a temp directory and links the app's `node_modules` there, so this folder never gets a `node_modules`. The live smoke test copies `~/.vibe`'s top-level files into a temp folder and never writes to `~/.vibe`. Numbers are in `BENCHMARK.md`.
+`tests/roam.sh` copies the folder to a temp directory and links the app's `node_modules` there, so this folder never gets a `node_modules`. The live smoke test copies `~/.vibe`'s top-level files into a temp folder and never writes to `~/.vibe`. Its last step asks Vibe to read a file and fails unless the read reaches the host as a tool call and Vibe's session journal holds no `runtime_builtin` call. Numbers are in `BENCHMARK.md`.
+
+## Security
+
+Vibe 3.2.9 always offers its model its own tools (`file_system.read_file`, `write_file`, `edit`, `bash`, `process.*`, also inside its `run_typescript` code mode). No setting removes them from the model's view. The plugin keeps them from running in four ways:
+
+1. **Agent profile.** The staged `pi-bridge` profile enables only `pi_*` and `mcp_pi.*`, lists Vibe's tools in `disabled_tools`, and sets each to `permission = "never"`. Vibe gives a builtin whose Vibe tools are not enabled the mode `deny`, in every approval policy. Such a call fails at once with "denied by approval policy" and never reaches the plugin.
+2. **Approval policy.** Vibe is started with `VIBE_DEFAULT_APPROVAL_POLICY=ask`, `VIBE_ENABLE_AUTO_APPROVE=false` and `VIBE_BYPASS_TOOL_PERMISSIONS=false`. Vibe's default is `accept-edits`, which auto-approves its `write_file` and `edit`.
+3. **Permission requests.** Every `session/request_permission` for a bridged call (`mcp_pi.*`, including `mcp_pi.call_tool` from code mode) is approved, because the host applies its own approvals when the call arrives. Everything else is refused. Vibe 3.x sends only the call's id, so the plugin matches it to the `tool_call` update that announced it and reads the structured `_meta.tool_name` first, then the title, including "Run …" and "Waiting for approval to run …".
+4. **Prompt.** Each new Vibe session is told that its own tools are disabled and that it should use the host's tools, so the model does not try them first.
+
+What Vibe does on its own stays visible. Pi shows it in the status line. Roam has no status line for providers, so it shows a short thinking note instead: "Vibe: Searching for relevant tools", "Vibe: refused its own tool read_file (only host tools run)", "Vibe: compacting its context", or "Vibe: still working (30s)" after 15 s with nothing new. Thinking is not part of the transcript fingerprint, so these notes never cause a replay.
 
 ## Limits
 
 - **Tool calls over 60 s.** Vibe stops any MCP tool call at 60 s and this cannot be configured: `tool_timeout_sec` in a staged `config.toml` was tested and Vibe still failed the call at exactly 60,000 ms. After 45 s the bridge tells Vibe the tool is still running and gives it `bridge_poll_result` to wait for the result. Long builds or tests cost one extra Vibe step per 45 s.
-- **Tool search.** Vibe sometimes runs its "searching for relevant tools" step before calling a host tool. That step is inside Vibe.
+- **Tool search.** Vibe sometimes runs its "searching for relevant tools" step before calling a host tool. That step is inside Vibe. It shows as a status (Pi) or a thinking note (Roam), not as a tool call.
+- **Vibe's own tools stay in its tool list.** Vibe 3.2.9 has no setting that hides them, so a model may still try one. The call is refused and shown as a note, and the model then uses the host's tools. Each try costs one Vibe step.
+- **Thinking levels round down.** A level the model lacks uses the next lower one (Flash has no `medium`, so `medium` runs as `low`). The level Vibe really uses is named once per conversation: a notice in Pi, a thinking note in Roam.
 - **Tool lists cannot change mid-session in Vibe.** New tools are reached through a `call_tool` meta tool, and the change is announced in the next prompt.
 - **Forks only at the end.** Vibe forks a session at its latest message, so editing an older message replays the conversation on a warm session.
 - **Pi `/fork` replays once.** The fork gets a new Pi session id while the original may keep using the Vibe session, and Vibe forks only at a session's end, so the forked conversation's first turn replays it. Restarts, `/reload` and `/resume` resume instead. A transcript that no longer matches the stored point (a branch from an earlier message) also replays.

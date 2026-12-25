@@ -2,7 +2,7 @@
 
 Adds a model provider, **Mistral Vibe (fast ACP)**, to Roam's model picker. It talks to the local `vibe-acp` (Mistral Vibe's ACP agent) and is built for speed: a warm `vibe-acp` with a configured session is ready before the first message, a spare process is kept, and messages you send while Vibe works reach it at its next step.
 
-Vibe's own tools are off. Every action Vibe takes runs as a Roam tool call, with Roam's approvals and rendering.
+Vibe's own tools are off. Every action Vibe takes runs as a Roam tool call, with Roam's approvals and rendering. What Vibe does on its own (its tool search, a refused Vibe tool, its compaction, a long wait) shows as a short "Vibe: …" thinking note.
 
 ## Use
 
