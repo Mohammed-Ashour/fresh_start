@@ -82,7 +82,8 @@ Examples:
 
 Exit status: 0 success, 1 an item failed, 2 usage error.
 Environment: PI_CODING_AGENT_DIR (default ~/.pi/agent), PI_SKILLS_DIR (default ~/.agents/skills),
-  PI_ROAM_PLUGINS_DIR (default ~/.config/pi/plugins), PI_ROAM_BIN (the pi-roam CLI; default: PATH, then the app).
+  PI_ROAM_PLUGINS_DIR (default ~/.config/pi/plugins), PI_ROAM_BIN (the pi-roam CLI; default: PATH, then the app),
+  PI_ROAM_APP (default /Applications/Pi Roam.app).
 USAGE
 }
 

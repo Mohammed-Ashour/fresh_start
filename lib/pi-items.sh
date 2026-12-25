@@ -48,7 +48,7 @@ skills_dir() {
     echo "${PI_SKILLS_DIR:-$HOME/.agents/skills}"
 }
 
-# The family plugin folder that every Pi Roam on this machine loads.
+# The family plugin folder that every Pi (Pi Roam server) on this machine loads.
 roam_plugins_dir() {
     echo "${PI_ROAM_PLUGINS_DIR:-$HOME/.config/pi/plugins}"
 }
