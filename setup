@@ -104,15 +104,21 @@ is_command_word() {
 # Each kind belongs to a family (lib/kinds.tsv); these functions dispatch on it. The family functions are
 # <family>_state INDEX and <family>_run INDEX ACTION.
 machine_state() {
-    if system_installed "$1"; then echo installed; else echo missing; fi
+    if ! system_installed "$1"; then
+        echo missing
+    elif system_outdated "$1"; then
+        echo outdated
+    else
+        echo installed
+    fi
 }
-machine_run() { system_run "$1"; }
+machine_run() { system_run "$1" "$2"; }
 copy_state() { pi_state "$1"; }
 copy_run() { pi_run "$1" "$2"; }
 package_state() { pi_package_state "$1"; }
 package_run() { pi_package_run "$1"; }
 
-# item_state INDEX: installed | missing (machine), new | current | update | changed (copy),
+# item_state INDEX: installed | outdated | missing (machine), new | current | update | changed (copy),
 # installed | missing | unknown (package).
 item_state() {
     "${C_FAMILY[$1]}_state" "$1"
@@ -123,7 +129,7 @@ item_label() {
         installed) printf 'installed' ;;
         missing|new) printf 'not installed' ;;
         current) printf 'up to date' ;;
-        update) printf 'update available' ;;
+        update|outdated) printf 'update available' ;;
         changed) printf 'local changes' ;;
         *) printf 'pi package' ;;
     esac
@@ -141,7 +147,11 @@ item_plan() {
         [[ "$state" == new ]] && { echo absent; return 0; }
     fi
     if [[ "$family" != copy ]]; then
-        if [[ "$state" == installed ]]; then echo already; else echo install; fi
+        case "$state" in
+            installed) echo already ;;
+            outdated) echo update ;;
+            *) echo install ;;
+        esac
         return 0
     fi
     case "$state" in
@@ -179,12 +189,12 @@ plan_item_names() {
     join_list ${names[@]+"${names[@]}"}
 }
 
-# A pi item (extension, skill, prompt, or package) that the run changes, whatever its action.
+# A pi item (extension, skill, prompt, or package; not a Pi Roam plugin) in the plan, whatever its action.
 plan_has_pi_work() {
     local k
     for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
         case "${PLAN_ACTION[k]}" in absent|ignore) continue ;; esac
-        catalog_is_pi "${PLAN_IDX[k]}" && return 0
+        pi_notifies_pi "${PLAN_IDX[k]}" && return 0
     done
     return 1
 }
@@ -262,14 +272,16 @@ report_blocked() {
     done
 }
 
+# system_run INDEX ACTION: ACTION is install, or update for an installed item that is not at its pin.
 system_run() {
-    local i=$1 name="${C_NAME[$1]}" detail
+    local i=$1 name="${C_NAME[$1]}" detail glyph="+" verb=installed dry_verb="would install"
     detail="$(catalog_description "$i")"
+    [[ "${2:-install}" == update ]] && { glyph="↑"; verb=updated; dry_verb="would update"; }
     if system_install "$i"; then
         if [[ "$DRY_RUN" == true ]]; then
-            ui_row "+" "$UI_GREEN" "$name" "would install" "$detail"
+            ui_row "$glyph" "$UI_GREEN" "$name" "$dry_verb" "$detail"
         else
-            ui_row "+" "$UI_GREEN" "$name" "installed" "$detail"
+            ui_row "$glyph" "$UI_GREEN" "$name" "$verb" "$detail"
         fi
         RESULT_CHANGED+=("$name")
     else
@@ -280,6 +292,9 @@ system_run() {
 
 execute_plan() {
     local k i action blocker
+    # Ctrl-C or a TERM during a copy removes the staged copy (with any node_modules) and puts back the old one.
+    trap 'pi_staging_cleanup; exit 130' INT
+    trap 'pi_staging_cleanup; exit 143' TERM
     # The retired-extension and legacy-file migrations run once, whatever each pi item's action is.
     if plan_has_pi_work; then pi_migrations; fi
     for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
@@ -435,7 +450,7 @@ picker() {
             total=$((total + 1))
             case "$state" in
                 installed|current) installed=$((installed + 1)) ;;
-                update) installed=$((installed + 1)); updates=$((updates + 1)) ;;
+                update|outdated) installed=$((installed + 1)); updates=$((updates + 1)) ;;
                 changed) installed=$((installed + 1)); changed=$((changed + 1)) ;;
             esac
             PICK_ITEM_GROUP+=("$group")
@@ -472,7 +487,7 @@ cmd_list() {
             state="$(item_state "$i")"
             case "$state" in
                 installed|current) glyph="✓"; color="$UI_GREEN" ;;
-                update) glyph="↑"; color="$UI_GREEN" ;;
+                update|outdated) glyph="↑"; color="$UI_GREEN" ;;
                 changed) glyph="!"; color="$UI_YELLOW" ;;
                 unknown) glyph="•"; color="$UI_DIM" ;;
                 *) glyph="○"; color="$UI_DIM" ;;
@@ -542,6 +557,8 @@ done
 if [[ "$DRY_RUN" == true ]]; then
     ui_warn "Dry run: nothing will be changed."
 fi
+# Several pi commands on PATH (an old Homebrew one next to nvm's, say) make the pi item's status ambiguous.
+pi_binaries_warning
 
 if [[ -n "$COMMAND" && "$ALL" == true && "$COMMAND" != install ]]; then
     usage_error "--all applies to install only."

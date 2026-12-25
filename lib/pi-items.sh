@@ -91,6 +91,34 @@ pi_notify() {
     esac
 }
 
+# pi_notifies_pi INDEX: 0 for an item whose change asks for /reload in pi (extensions, prompts, skills,
+# packages), which the pi migrations are for.
+pi_notifies_pi() {
+    local k
+    k="$(kind_index "${C_KIND[$1]}")" || return 1
+    [[ "${K_NOTIFY[k]}" == pi ]]
+}
+
+# The item being copied, for pi_staging_cleanup: its staged copy, the old copy moved aside, and the target.
+STAGING_TMP=""
+STAGING_OLD=""
+STAGING_TARGET=""
+
+# pi_staging_cleanup: after an interrupt, removes the staged copy (which can hold a large node_modules)
+# and puts the old copy back when the new one is not in place yet.
+pi_staging_cleanup() {
+    [[ -n "$STAGING_TMP" ]] || return 0
+    rm -rf "$STAGING_TMP"
+    if [[ -e "$STAGING_OLD" || -L "$STAGING_OLD" ]]; then
+        if [[ -e "$STAGING_TARGET" || -L "$STAGING_TARGET" ]]; then
+            rm -rf "$STAGING_OLD"
+        else
+            mv "$STAGING_OLD" "$STAGING_TARGET"
+        fi
+    fi
+    STAGING_TMP=""
+}
+
 # kind_has_flag INDEX FLAG: 0 when the flags column of the item's kind has FLAG.
 kind_has_flag() {
     local k
@@ -473,6 +501,7 @@ pi_run() {
         local tmp_path="$staging_dir/.${target_name}.tmp.$$"
         local old_path="$staging_dir/.${target_name}.old.$$"
         rm -rf "$tmp_path" "$old_path"
+        STAGING_TMP="$tmp_path" STAGING_OLD="$old_path" STAGING_TARGET="$target_path"
         if ! copy_item "$source_path" "$tmp_path"; then
             rm -rf "$tmp_path"
             ui_row "✗" "$UI_RED" "$name" "copy failed" "$target_path"
@@ -513,6 +542,7 @@ pi_run() {
             return 1
         fi
         rm -rf "$old_path"
+        STAGING_TMP=""
     fi
     # In a dry run too: setup only prints the /reload hint after a real run, and roam_apply says what it would do.
     pi_notify "$i"

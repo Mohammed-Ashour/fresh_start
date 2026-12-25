@@ -109,13 +109,25 @@ system_installed() {
     "kind_${kind//-/_}_installed" "$1"
 }
 
+# system_outdated INDEX: 0 when an installed item is not at its pinned version. A kind may define
+# kind_<kind>_outdated; without one, installed means up to date.
+system_outdated() {
+    local kind="${C_KIND[$1]}"
+    declare -F "kind_${kind//-/_}_outdated" >/dev/null || return 1
+    "kind_${kind//-/_}_outdated" "$1"
+}
+
 # system_install INDEX: performs the install. Returns non-zero on failure.
 system_install() {
     local kind="${C_KIND[$1]}"
     "kind_${kind//-/_}_install" "$1"
 }
 
-kind_formula_installed() { formula_present "${C_PROBE[$1]}"; }
+# A probe that is a path (such as /bin/zsh, which macOS ships and the login shell uses) only has to exist.
+kind_formula_installed() {
+    local probe="${C_PROBE[$1]}"
+    if [[ "$probe" == /* ]]; then [[ -x "$probe" ]]; else formula_present "$probe"; fi
+}
 kind_formula_install() {
     ensure_brew || return 1
     brew_refresh_once
@@ -140,6 +152,12 @@ kind_special_function_installed() {
 kind_special_function_install() {
     local name="${C_NAME[$1]}"
     "special_${name//-/_}_install" "$1"
+}
+# A special item with a pinned version may define special_<name>_outdated.
+kind_special_function_outdated() {
+    local name="${C_NAME[$1]}"
+    declare -F "special_${name//-/_}_outdated" >/dev/null || return 1
+    "special_${name//-/_}_outdated" "$1"
 }
 
 copy_config() {
@@ -265,20 +283,52 @@ special_fzf_install() {
 }
 
 # The pi CLI is an npm global package. Its pinned spec is the catalog source, such as
-# npm:@earendil-works/pi-coding-agent@1.11.0. npm comes with the node item.
+# npm:@earendil-works/pi-coding-agent@1.11.0. npm comes with the node item. The pi used is the first on
+# PATH; when there are several, a warning names it once per run.
+
+pi_version() {
+    pi --version 2>/dev/null | head -n 1
+}
+
+# pi_binaries_warning: warns when several pi commands are on PATH, naming the one ./setup checks. setup
+# calls it once per run, in the main shell (item states run in subshells).
+pi_binaries_warning() {
+    local path all="" first="" others=""
+    while IFS= read -r path; do
+        case " $all " in *" $path "*) continue ;; esac
+        all="$all $path"
+        if [[ -z "$first" ]]; then first="$path"; else others="${others:+$others, }$path"; fi
+    done < <(type -ap pi 2>/dev/null)
+    [[ -n "$others" ]] || return 0
+    ui_warn "Several pi commands are on PATH. ./setup uses the first, $first ($(pi_version)); also found: $others"
+}
+
 special_pi_installed() {
     command -v pi >/dev/null 2>&1
 }
 
+# Installed, but `pi --version` is not the pinned version. An unreadable version counts as up to date.
+special_pi_outdated() {
+    local version pin="${C_SOURCE[$1]##*@}"
+    version="$(pi_version)"
+    [[ -n "$version" && "$version" != "$pin" ]]
+}
+
 special_pi_install() {
-    local i=$1 package="${C_SOURCE[$1]#npm:}"
+    local i=$1 package="${C_SOURCE[$1]#npm:}" pin="${C_SOURCE[$1]##*@}" version
     if [[ "$DRY_RUN" != true ]] && ! command -v npm >/dev/null 2>&1; then
         ui_warn "npm is missing. Install node first: ./setup install node"
         return 1
     fi
     run_cmd npm install -g --no-audit --no-fund "$package" || return 1
-    if [[ "$DRY_RUN" != true ]] && ! command -v pi >/dev/null 2>&1; then
+    [[ "$DRY_RUN" == true ]] && return 0
+    if ! command -v pi >/dev/null 2>&1; then
         ui_warn "pi is not on PATH after npm install -g; add npm's global bin folder (npm prefix -g) to PATH"
+        return 1
+    fi
+    version="$(pi_version)"
+    if [[ -n "$version" && "$version" != "$pin" ]]; then
+        ui_warn "pi on PATH is still $version ($(command -v pi)); npm installed $pin into $(npm prefix -g 2>/dev/null)/bin, which comes later on PATH"
         return 1
     fi
 }

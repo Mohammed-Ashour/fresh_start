@@ -174,7 +174,7 @@ expect_fail 2 install not-a-real-item --dry-run
 expect_fail 2 --dry-run
 expect_fail 2 list not-a-category
 
-unexpected="$(grep -vE '^(brew list --cask |gh auth status|pi list$|pi-roam list --json$)' "$LOG" || true)"
+unexpected="$(grep -vE '^(brew list --cask |gh auth status|pi list$|pi --version$|pi-roam list --json$)' "$LOG" || true)"
 if [[ -n "$unexpected" ]]; then
     echo "FAIL: dry run called commands that can change the machine:" >&2
     echo "$unexpected" >&2

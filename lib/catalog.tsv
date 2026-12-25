@@ -2,7 +2,7 @@
 # Columns are tab-separated; "-" means empty. Special kinds (special-function) use their own checks in lib/system-items.sh.
 # pi-skill descriptions come from each SKILL.md front matter.
 homebrew	core	special-function	-	-	-	Homebrew package manager (installs it if missing, then brew update)
-zsh	core	formula	zsh	zsh	homebrew	Zsh shell
+zsh	core	formula	/bin/zsh	zsh	homebrew	Zsh shell (macOS /bin/zsh counts; brew installs one where it is missing)
 zsh-default-shell	core	special-function	-	-	-	Make Zsh your default login shell
 oh-my-zsh	core	special-function	-	-	-	Oh My Zsh framework in ~/.oh-my-zsh
 git	core	formula	git	git	homebrew	Git
