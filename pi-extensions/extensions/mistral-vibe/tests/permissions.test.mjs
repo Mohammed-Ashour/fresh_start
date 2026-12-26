@@ -172,3 +172,29 @@ test("the staged profile and environment keep Vibe's tools off and never auto-ap
   // Every new Vibe session is told its own tools are off.
   assert.match(box.events("prompt")[0].text, /^<tool_rules>[\s\S]*disabled[\s\S]*mcp_pi/);
 });
+
+test("the tool note gives the run_typescript call form and each listed tool's signature", async (t) => {
+  // Vibe 3.2.9 shows MCP tools only after a tool search; without this the model guessed names and
+  // tried its refused builtins before its first real call.
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const read = { name: "read", description: "Read a file. Long text after the first sentence.", parameters: { type: "object", properties: { path: { type: "string" }, limit: { type: "number" } }, required: ["path"] } };
+  const edit = { name: "edit", description: "Edit a file.", parameters: { type: "object", properties: { path: { type: "string" }, edits: { type: "array", items: { type: "object", properties: { oldText: { type: "string" }, newText: { type: "string" } }, required: ["oldText", "newText"] } } }, required: ["path", "edits"] } };
+  await call(vibe, model(), [system("sys", [read, edit]), user("hi")]);
+  const note = box.events("prompt")[0].text.split("</tool_rules>")[0];
+  assert.match(note, /inside run_typescript/);
+  assert.match(note, /do not search for tools/);
+  assert.match(note, /tools\.mcp_pi\.read\(\{ path: string; limit\?: number \}\): Read a file\.\n/);
+  assert.match(note, /tools\.mcp_pi\.edit\(\{ path: string; edits: Array<\{ oldText: string; newText: string \}> \}\)/);
+  assert.match(note, /tools\.mcp_pi\.call_tool\(/);
+  assert.doesNotMatch(note, /pi_<name>|pi_call_tool/, "names Vibe 3.2.9 rejects as top-level tools");
+});
+
+test("signature renders enums, unions, optional and quoted keys compactly", () => {
+  assert.equal(core.signature({ type: "object", properties: {} }), "{}");
+  assert.equal(
+    core.signature({ type: "object", properties: { mode: { enum: ["a", "b"] }, n: { type: ["integer", "null"] }, "x-y": { anyOf: [{ type: "string" }, { type: "number" }] }, tags: { type: "array", items: { type: "string" } } }, required: ["mode"] }),
+    '{ mode: "a" | "b"; n?: number; "x-y"?: string | number; tags?: string[] }',
+  );
+  assert.ok(core.signature({ type: "object", properties: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`field${i}`, { type: "string" }])) }).length <= 400);
+});
