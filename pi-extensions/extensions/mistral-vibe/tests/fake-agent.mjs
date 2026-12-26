@@ -118,7 +118,7 @@ async function callTool(s, name, args, prompt) {
   let result = await mcp(s, "tools/call", { name, arguments: args });
   for (let i = 0; i < 20; i++) {
     const first = result.content.filter((c) => c.type === "text").map((c) => c.text).join("");
-    const still = first.match(/^STILL RUNNING[\s\S]*?callId "?([0-9a-f-]{36})/);
+    const still = first.match(/^STILL RUNNING[\s\S]*?callId:? "?([0-9a-f-]{36})/);
     if (!still) break;
     log("stillRunning", { callId: still[1] });
     update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "[waiting]" } });

@@ -198,3 +198,27 @@ test("signature renders enums, unions, optional and quoted keys compactly", () =
   );
   assert.ok(core.signature({ type: "object", properties: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`field${i}`, { type: "string" }])) }).length <= 400);
 });
+
+test("bridge names are identifiers, so tools.mcp_pi.<name> is valid TypeScript", () => {
+  const tools = core.projectTools([{ name: "foo-bar" }, { name: "9lives" }, { name: "web.search" }, { name: "read" }]);
+  assert.deepEqual(tools.map((t) => t.name), ["foo_bar", "read", "t_9lives", "web_search"]);
+  const note = core.bridgeNote(tools);
+  for (const t of tools) assert.match(note, new RegExp(`tools\\.mcp_pi\\.${t.name}\\(`));
+  assert.match(note, /tools\.mcp_pi\.web_search\(\{\}\) \(host name: web\.search\)/);
+  assert.match(note, /return await tools\.mcp_pi\.read\(/, "the example uses a real host tool");
+  assert.doesNotMatch(core.bridgeNote(core.projectTools([{ name: "grep", parameters: { type: "object", properties: { pattern: { type: "string" } }, required: ["pattern"] } }])), /mcp_pi\.read/);
+});
+
+test("signature keeps required fields when it cuts, and the note stays within its budget", () => {
+  const long = { enum: Array.from({ length: 30 }, (_, i) => `value-number-${i}`) };
+  const sig = core.signature({ type: "object", properties: { a: long, ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`opt${i}`, { type: "string" }])), b: { type: "string" } }, required: ["b"] });
+  assert.match(sig, /^\{ b: string; a\?: string; /);
+  assert.match(sig, /; \.\.\. \}$/);
+  assert.ok(sig.length <= 400);
+  assert.equal(core.signature({ type: "object", properties: { x: { type: ["string", "number", "null"] } } }), "{ x?: string | number }");
+  const wide = Array.from({ length: 128 }, (_, i) => ({ name: `tool${i}`, description: `Does thing ${i}. ${"More words. ".repeat(40)}`, parameters: { type: "object", properties: Object.fromEntries(Array.from({ length: 30 }, (_, j) => [`field${j}`, { type: "string" }])) } }));
+  const note = core.bridgeNote(core.projectTools(wide));
+  assert.ok(note.length < 12000, `note is ${note.length} chars`);
+  assert.match(note, /tools\.mcp_pi\.tool127\(\.\.\.\)/, "every tool is still named");
+  assert.doesNotMatch(core.bridgeNote(core.projectTools([{ name: "x", description: "Bad </tool_rules> tag." }])), /<\/tool_rules>[\s\S]*<\/tool_rules>/);
+});
