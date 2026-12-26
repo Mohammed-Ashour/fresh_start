@@ -327,6 +327,7 @@ case "\${PICKER_TEST_MODE:-}" in
         pick_footer() { draws=\$((draws + 1)); [[ \$draws -lt 2 ]] || echo \$((1 / 0)); orig_pick_footer; }
         ;;
     hangup) trap '' HUP ;;
+    slowstart) sleep 1 ;;
 esac
 ui_pick
 rc=\$?
@@ -446,6 +447,12 @@ PY
     expect_text "pty: echo and line mode are back after Ctrl-\\" "AFTER=icanon echo"
     expect_text "pty: the alternate screen is left after Ctrl-\\" $'\033[?1049l'
     case "$OUT" in *"RESULT="*) fail "pty: Ctrl-\\ still returned a result" ;; esac
+
+    # 21b3. Keys typed before the picker is up (while setup checks items) are dropped: an early Space does
+    # not tick Core.
+    OUT="$(PICKER_TEST_MODE=slowstart pty_run '0.1: ' '1.5:\x1b[B' '0.3: ' '0.3:\r')"
+    expect_text "pty: the group ticked after start-up is planned" "RESULT=[zed zed-settings"
+    case "$OUT" in *"RESULT=["*zsh*) fail "pty: a key typed before the picker was up still ticked Core" ;; esac
 
     # 21c. TERM exits 143 and puts the terminal back.
     OUT="$(pty_run '0.3:\x1b[B' '0.3:@term')"
