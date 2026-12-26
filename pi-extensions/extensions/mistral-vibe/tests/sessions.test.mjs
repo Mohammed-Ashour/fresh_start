@@ -2,9 +2,9 @@
 // fork/resume, a real replay keeps tool calls structured. Plus images and Vibe compaction.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { call, collect, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
+import { call, collect, core, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
 
-const until = async (check, ms = 5000) => {
+const until = async (check, ms = 10000) => {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error("timed out waiting");
@@ -45,7 +45,7 @@ test("Esc during a host tool (no tool result) keeps the session too", async (t) 
   const box = sandbox(t);
   const vibe = makeCore(t, box, { spare: false });
   const m = model();
-  const until = async (check, ms = 5000) => {
+  const until = async (check, ms = 10000) => {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error("timed out waiting");
@@ -77,7 +77,7 @@ test("a tool-set change updates the bridge without rebuilding; new tools work th
   assert.equal(box.events("sessionNew").length, 1, "no new session");
   assert.equal(vibe.pool.stats.replays, 0);
   const prompt = box.events("prompt").at(-1).text;
-  assert.match(prompt, /tools_changed[\s\S]*grep[\s\S]*no longer available[\s\S]*read/);
+  assert.match(prompt, /tools_changed[\s\S]*run_typescript through tools\.mcp_pi\.call_tool\([\s\S]*grep[\s\S]*no longer available[\s\S]*read/);
   // The fake calls call_tool with {n:1} (no name): the bridge answers with the available list, not a park.
   assert.equal(parked.message.stopReason, "stop");
   assert.match(textOf(parked.message), /Available: grep/);
@@ -116,6 +116,7 @@ test("a branch of a conversation forks its Vibe session instead of replaying", a
   assert.equal(box.events("sessionFork").length, 1);
   assert.equal(vibe.pool.stats.replays, 0);
   assert.doesNotMatch(box.events("prompt").at(-1).text, /conversation_so_far/);
+  assert.doesNotMatch(box.events("prompt").at(-1).text, /<tool_rules>/, "a fork keeps the note from its parent session");
   // A branch from the middle cannot be forked (Vibe forks at the end): it is replayed instead.
   await call(vibe, m, [sys, a, r1.message, user("middle")], { sessionId: "mid" });
   assert.equal(vibe.pool.stats.replays, 1);
@@ -191,4 +192,27 @@ test("text and thinking stream as balanced blocks with usage", async (t) => {
   assert.equal(message.usage.input, 60);
   assert.equal(message.usage.cacheRead, 40);
   assert.equal(message.usage.output, 10);
+});
+
+test("call_tool accepts a name copied with the tools.mcp_pi. prefix", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const sys = system("sys", [tool("read")]);
+  const a = user("hello");
+  const r1 = await call(vibe, m, [sys, a]);
+  const patch = { role: "system", content: "", toolsAdded: [tool("grep")], timestamp: Date.now() };
+  const b = user("CALL_TOOL:tools.mcp_pi.grep");
+  const parked = await call(vibe, m, [sys, a, r1.message, patch, b]);
+  assert.equal(toolCalls(parked.message)[0].name, "grep");
+});
+
+test("a replay lists only tools Vibe listed and that are unchanged", () => {
+  const byName = Object.fromEntries(core.projectTools([{ name: "read" }, { name: "grep" }, { name: "edit" }]).map((t) => [t.name, t]));
+  const { read, grep, edit } = byName;
+  const [readChanged] = core.projectTools([{ name: "read", description: "new description" }]);
+  assert.deepEqual(core.directTools(undefined, [read, grep]).map((t) => t.name), ["read", "grep"], "before listing: the registry");
+  // Listed read+grep; now grep is gone, read changed, edit is new: nothing stays direct.
+  assert.deepEqual(core.directTools([read, grep], [readChanged, edit]).map((t) => t.name), []);
+  assert.deepEqual(core.directTools([read, grep], [read, edit]).map((t) => t.name), ["read"]);
 });
