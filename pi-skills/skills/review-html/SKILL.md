@@ -14,6 +14,7 @@ Turn an existing review into a readable, offline HTML report. Keep the original 
 - If asked to perform a review as well, use the requested review method, then present its results here. If no criteria are available, ask which review instructions to use.
 - Read source only to obtain accurate excerpts and anchors. If a location does not match the reviewed revision, label the mismatch and ask for the correct source. Do not substitute current code for reviewed code without disclosure.
 - Never change repository source, apply fixes, commit, or run project code merely to produce the report.
+- The only files this skill writes are the two new report files from step 5 (by default under `docs/reviews/`). They are never edits to existing files. Tell the user where they are, so they can keep them out of commits or choose another location.
 
 ## Workflow
 
@@ -73,5 +74,5 @@ Do not upgrade speculation into a confirmed defect, normalize severity into an i
 - Diagrams match the comment and disclose assumptions. No fabricated metrics.
 - Code containing `<`, `>`, `&`, quotes, or `</script>` renders as text.
 - Desktop columns align per finding; mobile stacks per finding; print includes all findings and diagrams.
-- There are no remote dependencies, active source-code execution, or unrequested repository edits.
+- There are no remote dependencies, active source-code execution, or repository changes other than the new report files.
 - If browser tools are available, inspect desktop and mobile layouts and print preview. Otherwise report that visual inspection remains unverified.
