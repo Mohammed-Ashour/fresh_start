@@ -26,7 +26,7 @@ import {
 } from "./bridge.ts";
 import { cacheDir, findVibeAcp, makeTempDir, removeTree, resolveVibeHome, stageHome, sweepStaleTemp, vibeEnv, type StagedHome } from "./home.ts";
 import {
-  PromptBuilder, fingerprint, hasContent, ignorable, isPrefix, renderDelta, renderReplay, renderSystemUpdate, resultContent,
+  PromptBuilder, capImages, fingerprint, hasContent, ignorable, isPrefix, renderDelta, renderReplay, renderSystemUpdate, resultContent,
   steeringContent, toolNote, type SystemRenderer,
 } from "./transcript.ts";
 import type { Msg, SystemMsg, ToolResultMsg } from "./types.ts";
@@ -839,7 +839,7 @@ export class VibePool {
     worker.announced.clear();
     worker.calls.clear();
     worker.buffered = [];
-    worker.proc.conn.request<AcpPromptResult>("session/prompt", { sessionId: worker.sessionId, prompt: blocks }).then(
+    worker.proc.conn.request<AcpPromptResult>("session/prompt", { sessionId: worker.sessionId, prompt: capImages(blocks) }).then(
       (result) => { state.result = result; },
       (error) => {
         state.error = worker.proc.direct && error instanceof AcpClosedError && error.code === DIRECT_GATE_EXIT
