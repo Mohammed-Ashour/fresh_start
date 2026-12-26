@@ -256,7 +256,7 @@ const handlers = {
   async initialize() {
     const delay = Number(process.env.FAKE_INIT_DELAY_MS ?? 0);
     if (delay) await new Promise((r) => setTimeout(r, delay));
-    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS, SAVE_DIR: process.env.VIBE_SESSION_LOGGING__SAVE_DIR, APPROVAL: process.env.VIBE_DEFAULT_APPROVAL_POLICY, AUTO_APPROVE: process.env.VIBE_ENABLE_AUTO_APPROVE } });
+    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS, SAVE_DIR: process.env.VIBE_SESSION_LOGGING__SAVE_DIR, APPROVAL: process.env.VIBE_DEFAULT_APPROVAL_POLICY, AUTO_APPROVE: process.env.VIBE_ENABLE_AUTO_APPROVE, MINIMAL_HARNESS: process.env.VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT } });
     return {
       protocolVersion: 1,
       agentInfo: { name: "fake-vibe", version: "0.0.1" },
