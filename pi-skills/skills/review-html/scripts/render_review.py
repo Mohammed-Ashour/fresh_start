@@ -637,11 +637,13 @@ def main():
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     try:
-        result = render(json.loads(args.input.read_text(encoding='utf-8')))
+        # Encode before creating the file, so a failed render never leaves an empty file
+        # that blocks the retry ('x' refuses to overwrite).
+        payload = render(json.loads(args.input.read_text(encoding='utf-8'))).encode('utf-8')
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        with args.output.open('x', encoding='utf-8') as output:
-            output.write(result)
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+        with args.output.open('xb') as output:
+            output.write(payload)
+    except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
         parser.exit(1, f'Render failed: {exc}\n')
     print(args.output.resolve())
 
