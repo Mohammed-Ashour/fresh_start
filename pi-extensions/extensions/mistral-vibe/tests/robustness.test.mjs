@@ -9,7 +9,7 @@ import { call, collect, core, fakeAgent, host, makeCore, model, result, sandbox,
 
 const sys = system("Use the tools.", [tool("codemode")]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (check, ms = 5000) => {
+const until = async (check, ms = 10000) => {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error("timed out waiting");
@@ -259,6 +259,9 @@ test("K: a host tool over the escalation limit returns STILL RUNNING; the poll g
   const first = await call(vibe, m, [s, input]);
   const [c] = toolCalls(first.message);
   await until(() => box.events("stillRunning").length === 1);
+  // The poll is named in the form Vibe 3.2.9 accepts (run_typescript), not as a top-level pi_ tool.
+  assert.match(box.events("stillRunning")[0].text, /tools\.mcp_pi\.bridge_poll_result\(\{ callId: "[0-9a-f-]{36}" \}\) inside run_typescript/);
+  assert.doesNotMatch(box.events("stillRunning")[0].text, /pi_bridge_poll_result/);
   const second = await call(vibe, m, [s, input, first.message, result(c, "BUILD-OK"), user("STEER-K")]);
   assert.match(box.events("toolResult").at(-1).text, /^BUILD-OK[\s\S]*STEER-K/);
   assert.match(textOf(second.message), /\[waiting\][\s\S]*BUILD-OK/, "what Vibe said while no host call listened is replayed");

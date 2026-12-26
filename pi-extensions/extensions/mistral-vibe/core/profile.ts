@@ -69,7 +69,7 @@ export function bridgeNote(tools: readonly BridgeTool[]): string {
     const full = `- ${toolRef(tool.name)}(${signature(tool.inputSchema)})${host}${summary(tool.description)}`;
     const short = `- ${toolRef(tool.name)}(...)${host}${summary(tool.description)}`;
     const bare = `- ${toolRef(tool.name)}(...)${host}`;
-    const line = used + full.length <= NOTE_BUDGET ? full : used + short.length <= NOTE_BUDGET ? short : bare;
+    const line = used + full.length + 1 <= NOTE_BUDGET ? full : used + short.length + 1 <= NOTE_BUDGET ? short : bare;
     used += line.length + 1;
     lines.push(line);
   }
