@@ -275,3 +275,31 @@ test("a section patched twice before a rebuild is not resent with its older valu
   assert.doesNotMatch(replay, /MODEL-A/, "the overridden value never reaches Vibe");
   assert.doesNotMatch(replay, /<system_update>/);
 });
+
+test("a replay with more images than Vibe accepts keeps the 8 most recent and notes the rest", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const png = (n) => ({ type: "image", mimeType: "image/png", data: Buffer.from(`png-${n}`).toString("base64") });
+  // 17 screenshots across earlier turns, as in a long Roam conversation, then a rebuild.
+  const history = [];
+  for (let i = 0; i < 17; i++) {
+    history.push({ role: "user", content: [{ type: "text", text: `shot ${i}` }, png(i)], timestamp: Date.now() });
+    history.push({ role: "assistant", content: [{ type: "text", text: `seen ${i}` }], api: "vibe-acp", provider: "mistral-vibe", model: "fake-one", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.now() });
+  }
+  const reply = await call(vibe, m, [...history, user("continue")]);
+  assert.match(textOf(reply.message), /continue/);
+  const prompt = box.events("prompt").at(-1);
+  assert.equal(prompt.images, 8);
+  assert.equal(prompt.text.split("earlier image left out").length - 1, 9);
+});
+
+test("capImages leaves prompts within the limit untouched", () => {
+  const png = { type: "image", mimeType: "image/png", data: "eA==" };
+  const blocks = [{ type: "text", text: "a" }, png, { type: "text", text: "b" }];
+  assert.deepEqual(core.capImages(blocks), blocks);
+  const many = Array.from({ length: 10 }, () => png);
+  const capped = core.capImages(many, 8);
+  assert.equal(capped.filter((b) => b.type === "image").length, 8);
+  assert.equal(capped[0].type, "text", "the two oldest images became one note block");
+});
