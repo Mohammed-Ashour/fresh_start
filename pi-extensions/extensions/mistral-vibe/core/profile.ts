@@ -49,7 +49,11 @@ ${NATIVE_TOOLS.map((name) => `\n[tools.${name}]\npermission = "never"`).join("\n
  * its first real call: about 5 wasted calls and 8 s per task. Listing the exact call form and each
  * tool's signature lets it call the host's tools at once.
  */
-export function bridgeNote(tools: readonly BridgeTool[]): string {
+export function bridgeNote(tools: readonly BridgeTool[], direct = false): string {
+  if (direct) {
+    const names = tools.filter(t => t.name !== t.hostName).map(t => JSON.stringify([t.hostName, t.name]).replaceAll("<", "\\u003c"));
+    return "<tool_rules>Call host tools directly." + (names.length ? " Host and callable names: " + names.join(", ") : "") + "</tool_rules>\n\n";
+  }
   const example = tools.find((t) => t.name === "read") ?? tools[0];
   const lines = [
     "<tool_rules>",
