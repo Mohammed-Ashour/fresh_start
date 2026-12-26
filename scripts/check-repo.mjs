@@ -8,6 +8,7 @@
 //   catalog, and every pi catalog row points at a real entry
 // - each pi-roam-plugin row is a Pi Roam plugin folder (plugin.json and README.md) or a repository whose
 //   package.json lists its plugin folders in chord.plugins
+// - pi-package and pi-roam-source rows name an npm: spec or a git: spec pinned to a tag or commit
 // - each skill's SKILL.md front matter has name = folder and a non-empty description
 // - special-function rows have _installed and _install functions in lib/system-items.sh
 // - README category rows list their pi items, and README has a row for every category
@@ -46,7 +47,7 @@ for (const [index, row] of tsvRows("lib/kinds.tsv").entries()) {
   }
   const [kind, family, target, name, flags, notify] = row;
   KINDS.set(kind, { family, target, name, flags, notify });
-  if (!["machine", "copy", "package"].includes(family)) fail(`kind ${kind} has unknown family "${family}"`);
+  if (!["machine", "copy", "package", "source"].includes(family)) fail(`kind ${kind} has unknown family "${family}"`);
   if (family === "machine") {
     for (const suffix of ["installed", "install"]) {
       const fn = `kind_${kind.replace(/-/g, "_")}_${suffix}`;
@@ -103,8 +104,9 @@ for (const item of items) {
   if (familyOf(item.kind) === "copy" && !exists(item.source)) {
     fail(`${item.kind} ${item.name} points at missing ${item.source}`);
   }
-  // Pi packages come from npm (npm:name@version) or from a pinned git ref (git:host/owner/repo@tag-or-commit).
-  if (familyOf(item.kind) === "package" && !item.source.startsWith("npm:")) {
+  // Pi packages and Pi Roam plugin sources come from npm (npm:name@version) or from a pinned git ref
+  // (git:host/owner/repo@tag-or-commit).
+  if (["package", "source"].includes(familyOf(item.kind)) && !item.source.startsWith("npm:")) {
     if (!item.source.startsWith("git:")) fail(`${item.kind} ${item.name} must be an npm: or git: spec`);
     // The ref must pin: a commit SHA (7 to 40 hex characters) or a version tag (v and a digit, such as v1.2.0).
     // A branch name would move under the pin.
@@ -218,9 +220,9 @@ for (const name of extensionRow) if (!packageNames.includes(name)) fail(`README 
 for (const name of skillNames) if (!skillRow.includes(name)) fail(`README pi-skills row is missing skill ${name}`);
 for (const name of skillRow) if (!skillNames.includes(name)) fail(`README pi-skills row lists ${name}, which is not a pi skill`);
 const roamRow = readmeRow("pi-roam-plugins");
-const roamNames = items.filter((item) => item.kind === "pi-roam-plugin").map((item) => item.name);
+const roamNames = items.filter((item) => ["pi-roam-plugin", "pi-roam-source"].includes(item.kind)).map((item) => item.name);
 for (const name of roamNames) if (!roamRow.includes(name)) fail(`README pi-roam-plugins row is missing ${name}`);
-for (const name of roamRow) if (!roamNames.includes(name)) fail(`README pi-roam-plugins row lists ${name}, which is not a pi-roam-plugin`);
+for (const name of roamRow) if (!roamNames.includes(name)) fail(`README pi-roam-plugins row lists ${name}, which is not a pi-roam-plugin or pi-roam-source`);
 
 // ── replaced installers must be gone ────────────────────────────────────────
 for (const gone of ["init_macos.sh", "pi-extensions/setup.sh", "pi-skills/setup.sh", "pi-extensions/manifest.tsv"]) {
