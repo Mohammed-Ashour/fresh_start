@@ -294,6 +294,22 @@ test("a replay with more images than Vibe accepts keeps the 8 most recent and no
   assert.equal(prompt.text.split("earlier image left out").length - 1, 9);
 });
 
+test("capImages keeps the newest images and notes images Vibe would refuse", () => {
+  const png = (n) => ({ type: "image", mimeType: "image/png", data: Buffer.from(`png-${n}`).toString("base64") });
+  const kept = core.capImages(Array.from({ length: 17 }, (_, i) => png(i))).filter((b) => b.type === "image");
+  assert.deepEqual(kept.map((b) => Buffer.from(b.data, "base64").toString()), Array.from({ length: 8 }, (_, i) => `png-${i + 9}`));
+  const bad = [
+    { type: "image", mimeType: "image/bmp", data: "eA==" },
+    { type: "image", mimeType: "image/png", data: "not base64!" },
+    { type: "image", mimeType: "image/png", data: "A".repeat(Math.ceil((7.5 * 1024 * 1024 + 4) / 3) * 4) },
+    png("ok"),
+  ];
+  const out = core.capImages(bad);
+  assert.equal(out.filter((b) => b.type === "image").length, 1);
+  const text = out.filter((b) => b.type === "text").map((b) => b.text).join("");
+  assert.match(text, /image\/bmp is not supported[\s\S]*not valid base64[\s\S]*larger than 7.5 MB/);
+});
+
 test("capImages leaves prompts within the limit untouched", () => {
   const png = { type: "image", mimeType: "image/png", data: "eA==" };
   const blocks = [{ type: "text", text: "a" }, png, { type: "text", text: "b" }];
