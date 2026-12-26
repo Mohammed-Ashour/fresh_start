@@ -15,9 +15,9 @@ Applied Anthropic's official `frontend-design` skill, read from https://github.c
 
 Keep the report header short, so the first finding is visible without scrolling, and avoid stacked borders around code excerpts. Keep the three-column comparison. Make this a code-reading workspace, not a landing page or a card dashboard.
 
-- Palette: canvas #edf1f6, reading surface #ffffff, code surface #f6f8fc, ink #253249, secondary text #54647a, action blue #365e96. Severity colors remain distinct semantic annotations, not decoration.
+- Palette: use the bundled themes under [Selectable palettes](#selectable-palettes); Warm paper is the default. Severity colors remain distinct semantic annotations, not decoration.
 - Type: Avenir Next when locally available, then Segoe UI and sans-serif. Use a restrained 28px title, 15px explanatory text, and 13px code. No remote fonts. Keep prose lines under 80 characters.
-- Layout: left aligned, compact metadata paired by label and value, low-emphasis limitations, source/comment/recommendation row beneath. Give source headers a soft blue-gray fill, not a shadow. Code takes roughly 43 percent of the row. On mobile, stack each finding in reading order.
+- Layout: left aligned, compact metadata paired by label and value, low-emphasis limitations, source/comment/recommendation row beneath. Give source headers a soft fill from the theme's surface colors, not a shadow. Code takes roughly 43 percent of the row. On mobile, stack each finding in reading order.
 
 ```text
 Title
