@@ -3,9 +3,9 @@
 # lib/catalog.sh - load lib/catalog.tsv and resolve item and category names for ./setup.
 #
 # Columns (tab-separated, "-" means empty): name, category, kind, probe, source, requires, description.
-#   kind   formula | cask | config | special-function | pi-extension | pi-skill | pi-prompt | pi-package
+#   kind   a row of lib/kinds.tsv, which says how the kind is checked and installed
 #   probe  command (formula), app bundle or file (cask, config); special kinds use their own checks
-#   source brew formula or cask token, repo path, or npm spec
+#   source brew formula or cask token, repo path, or npm: / git: spec
 #   requires  space-separated item names installed with this one
 
 # shellcheck disable=SC2034  # the C_* arrays are read by the other lib/ modules
@@ -16,14 +16,51 @@ C_PROBE=()
 C_SOURCE=()
 C_REQUIRES=()
 C_DESC=()
+# C_FAMILY[i] is the family of item i's kind: machine | copy | package.
+C_FAMILY=()
 SEL=()
+# lib/kinds.tsv, one entry per kind.
+K_KIND=()
+K_FAMILY=()
+K_TARGET=()
+K_NAME=()
+K_FLAGS=()
+K_NOTIFY=()
 
 catalog_field() {
     if [[ "$1" == - ]]; then printf ''; else printf '%s' "$1"; fi
 }
 
+kinds_load() {
+    local kind family target name flags notify
+    while IFS=$'\t' read -r kind family target name flags notify; do
+        [[ -z "$kind" || "$kind" == \#* ]] && continue
+        [[ "$flags" == - ]] && flags=""
+        [[ "$notify" == - ]] && notify=""
+        K_KIND+=("$kind")
+        K_FAMILY+=("$family")
+        K_TARGET+=("$target")
+        K_NAME+=("$name")
+        K_FLAGS+=("$flags")
+        K_NOTIFY+=("$notify")
+    done < "$KINDS_FILE"
+}
+
+# kind_index KIND: prints the kind's index in the K_* arrays, or fails for an unknown kind.
+kind_index() {
+    local k
+    for ((k = 0; k < ${#K_KIND[@]}; k++)); do
+        if [[ "${K_KIND[k]}" == "$1" ]]; then
+            printf '%s' "$k"
+            return 0
+        fi
+    done
+    return 1
+}
+
 catalog_load() {
-    local name category kind probe source requires description
+    local name category kind probe source requires description k
+    kinds_load
     while IFS=$'\t' read -r name category kind probe source requires description; do
         [[ -z "$name" || "$name" == \#* ]] && continue
         # "-" marks an empty field. Plain assignments avoid a subshell per field.
@@ -38,6 +75,11 @@ catalog_load() {
         C_SOURCE+=("$source")
         C_REQUIRES+=("$requires")
         C_DESC+=("$description")
+        if ! k="$(kind_index "$kind")"; then
+            ui_error "lib/catalog.tsv: $name has unknown kind \"$kind\" (see lib/kinds.tsv)"
+            exit 2
+        fi
+        C_FAMILY+=("${K_FAMILY[k]}")
     done < "$CATALOG_FILE"
 }
 
@@ -86,11 +128,9 @@ catalog_members() {
     done
 }
 
+# catalog_is_pi INDEX: 0 for a pi item (copy and package families), which update and the pi migrations cover.
 catalog_is_pi() {
-    case "$1" in
-        pi-*) return 0 ;;
-        *) return 1 ;;
-    esac
+    [[ "${C_FAMILY[$1]}" != machine ]]
 }
 
 category_label() {
@@ -103,6 +143,7 @@ category_label() {
         cli-tools) printf 'CLI tools' ;;
         pi-extensions) printf 'Pi extensions' ;;
         pi-skills) printf 'Pi skills' ;;
+        pi-roam-plugins) printf 'Pi Roam plugins' ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -110,7 +151,7 @@ category_label() {
 # Short description of a category for the picker's groups screen.
 category_summary() {
     case "$1" in
-        core) printf 'Shell, git, base tools' ;;
+        core) printf 'Shell, git, node, pi' ;;
         dev-tools) printf 'Lazygit, tmux, VS Code' ;;
         editor) printf 'Zed and its settings' ;;
         productivity) printf 'Apps for daily work' ;;
@@ -118,6 +159,7 @@ category_summary() {
         cli-tools) printf 'Everyday terminal tools' ;;
         pi-extensions) printf 'Commands, guards, prompts' ;;
         pi-skills) printf 'Reusable skills for pi' ;;
+        pi-roam-plugins) printf 'Plugins for the Pi Roam app' ;;
         *) printf '' ;;
     esac
 }
@@ -181,14 +223,24 @@ catalog_suggest() {
     done | sort -n | awk '!seen[$2]++' | head -n 3 | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $2 }'
 }
 
-# catalog_mark INDEX: selects an item and, recursively, what it requires.
+# catalog_mark INDEX: selects an item and, recursively, what it requires (see the note on installed items).
 catalog_mark() {
     local i=$1 req r
+    local satisfied=""
     [[ "${SEL[i]:-0}" == 1 ]] && return 0
     SEL[i]=1
     # shellcheck disable=SC2086  # requires is a space-separated list of names
     for req in ${C_REQUIRES[i]}; do
         r="$(catalog_index "$req")" || continue
+        [[ "${SEL[r]:-0}" == 1 ]] && continue
+        # A machine item that is already set up does not bring its requirements: pi installed through
+        # nvm needs neither the node formula nor Homebrew. Checked once, and only when a requirement is
+        # not selected yet. Pi items always bring theirs.
+        if [[ -z "$satisfied" ]]; then
+            satisfied=no
+            if ! catalog_is_pi "$i" && system_installed "$i"; then satisfied=yes; fi
+        fi
+        [[ "$satisfied" == yes ]] && return 0
         catalog_mark "$r"
     done
 }

@@ -1,0 +1,6 @@
+{
+  "name": "local.roam-deps",
+  "version": "0.1.0",
+  "title": "Roam fixture with dependencies",
+  "description": "Installer test fixture; never loaded"
+}

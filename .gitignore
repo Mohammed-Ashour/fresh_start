@@ -1,3 +1,7 @@
 .DS_Store
+node_modules/
+__pycache__/
+.pytest_cache/
+*.pyc
 # Session exports contain transcripts and may contain secrets.
 pi-share-*.html

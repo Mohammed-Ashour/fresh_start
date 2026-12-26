@@ -1,0 +1,12 @@
+{
+  "name": "fixture-ext",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "fixture-dep": "file:vendor/fixture-dep"
+  },
+  "devDependencies": {
+    "fixture-dev-only": "file:vendor/fixture-dev-only"
+  }
+}

@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Repository consistency checks. Run with: node scripts/check-repo.mjs (from any directory).
 //
+// - lib/kinds.tsv: every kind has a known family and the functions its family needs
 // - lib/catalog.tsv: 7 tab-separated columns, unique names, known kinds, and every referenced path or
 //   requirement exists; descriptions are present except for pi-skill rows (read from SKILL.md)
 // - every pi-extensions/extensions entry, pi-skills/skills folder, and pi-extensions/prompts file is in the
 //   catalog, and every pi catalog row points at a real entry
+// - each pi-roam-plugin row is a Pi Roam plugin folder (plugin.json and README.md) or a repository whose
+//   package.json lists its plugin folders in chord.plugins
 // - each skill's SKILL.md front matter has name = folder and a non-empty description
 // - special-function rows have _installed and _install functions in lib/system-items.sh
 // - README category rows list their pi items, and README has a row for every category
@@ -22,12 +25,47 @@ const isDirectory = (path) => statSync(path).isDirectory();
 const failures = [];
 const fail = (message) => failures.push(message);
 
-const KINDS = new Set(["formula", "cask", "config", "special-function", "pi-extension", "pi-skill", "pi-prompt", "pi-package"]);
+// ── kinds ────────────────────────────────────────────────────────────────────
+// Rows of a TSV file, with "-" read as empty. An empty field is an error: bash's `read` folds runs of tabs
+// together, so an empty field would shift every later column. Write "-" instead.
+const tsvRows = (path) => read(path).split("\n")
+  .filter((line) => line.length > 0 && !line.startsWith("#"))
+  .map((line, index) => {
+    const fields = line.split("\t");
+    if (fields.some((field) => field === "")) fail(`${path} row ${index + 1} has an empty column; use "-" for empty`);
+    return fields.map((field) => (field === "-" ? "" : field));
+  });
+const systemItems = read("lib/system-items.sh");
+const piItems = read("lib/pi-items.sh");
+const defines = (text, fn) => new RegExp(`^${fn}\\(\\)`, "m").test(text);
+const KINDS = new Map();
+for (const [index, row] of tsvRows("lib/kinds.tsv").entries()) {
+  if (row.length !== 6) {
+    fail(`lib/kinds.tsv row ${index + 1} has ${row.length} columns, expected 6`);
+    continue;
+  }
+  const [kind, family, target, name, flags, notify] = row;
+  KINDS.set(kind, { family, target, name, flags, notify });
+  if (!["machine", "copy", "package"].includes(family)) fail(`kind ${kind} has unknown family "${family}"`);
+  if (family === "machine") {
+    for (const suffix of ["installed", "install"]) {
+      const fn = `kind_${kind.replace(/-/g, "_")}_${suffix}`;
+      if (!defines(systemItems, fn)) fail(`machine kind ${kind} has no ${fn} in lib/system-items.sh`);
+    }
+  }
+  if (family === "copy") {
+    if (!target || !defines(piItems, target)) fail(`copy kind ${kind} has no target function "${target}" in lib/pi-items.sh`);
+    if (!["source", "name"].includes(name)) fail(`copy kind ${kind} name must be "source" or "name", not "${name}"`);
+  }
+  for (const flag of flags.split(" ").filter(Boolean)) {
+    if (!["pi-dir", "private"].includes(flag)) fail(`kind ${kind} has unknown flag "${flag}"`);
+  }
+  if (notify && !["pi", "roam"].includes(notify)) fail(`kind ${kind} has unknown notify "${notify}"`);
+}
+const familyOf = (kind) => KINDS.get(kind)?.family;
 
 // ── catalog ──────────────────────────────────────────────────────────────────
-const rows = read("lib/catalog.tsv").split("\n")
-  .filter((line) => line.length > 0 && !line.startsWith("#"))
-  .map((line) => line.split("\t").map((field) => (field === "-" ? "" : field)));
+const rows = tsvRows("lib/catalog.tsv");
 const items = [];
 const names = new Set();
 for (const [index, row] of rows.entries()) {
@@ -39,7 +77,6 @@ for (const [index, row] of rows.entries()) {
   items.push({ name, category, kind, probe, source, requires: requires.split(" ").filter(Boolean), description });
 }
 
-const systemItems = read("lib/system-items.sh");
 const readmeCategories = read("README.md");
 const catalogCategories = [...new Set(items.map((item) => item.category))];
 for (const item of items) {
@@ -60,14 +97,31 @@ for (const item of items) {
         fail(`special-function ${item.name} has no special_${fn}_${suffix} in lib/system-items.sh`);
       }
     }
-    if (item.source && !exists(item.source)) fail(`special-function ${item.name} points at missing ${item.source}`);
+    // The source is a repository file, or an npm spec for an npm global (the pi item).
+    if (item.source && !item.source.startsWith("npm:") && !exists(item.source)) fail(`special-function ${item.name} points at missing ${item.source}`);
   }
-  if (["pi-extension", "pi-skill", "pi-prompt"].includes(item.kind) && !exists(item.source)) {
+  if (familyOf(item.kind) === "copy" && !exists(item.source)) {
     fail(`${item.kind} ${item.name} points at missing ${item.source}`);
   }
-  if (item.kind === "pi-package" && !item.source.startsWith("npm:")) fail(`pi-package ${item.name} must be an npm: spec`);
+  // Pi packages come from npm (npm:name@version) or from a pinned git ref (git:host/owner/repo@tag-or-commit).
+  if (familyOf(item.kind) === "package" && !item.source.startsWith("npm:")) {
+    if (!item.source.startsWith("git:")) fail(`${item.kind} ${item.name} must be an npm: or git: spec`);
+    // The ref must pin: a commit SHA (7 to 40 hex characters) or a version tag (v and a digit, such as v1.2.0).
+    // A branch name would move under the pin.
+    else if (!/^git:[A-Za-z0-9.-]+(\/[A-Za-z0-9._-]+){2,}@([0-9a-f]{7,40}|v[0-9][A-Za-z0-9._-]*)$/.test(item.source)) {
+      fail(`${item.kind} ${item.name}: a git: spec is git:host/owner/repo@ref, where ref is a commit SHA or a v1.2.3 tag`);
+    }
+  }
   for (const required of item.requires) {
     if (!rows.some((row) => row[0] === required)) fail(`${item.name} requires ${required}, which is not in the catalog`);
+  }
+}
+// A copied item with npm dependencies needs npm, so it must require node directly. Through pi is not enough:
+// an installed pi does not select its own requirements, and a pi that did not come from npm brings no npm.
+for (const item of items.filter((entry) => familyOf(entry.kind) === "copy" && exists(join(entry.source, "package.json")))) {
+  const pkg = JSON.parse(read(join(item.source, "package.json")));
+  if (Object.keys(pkg.dependencies ?? {}).length && !item.requires.includes("node")) {
+    fail(`${item.name} has npm dependencies, so it must require node directly`);
   }
 }
 // A name typed on the command line is either an item or a category; the same name for both would hide one.
@@ -118,6 +172,37 @@ for (const path of skillFolders) {
   if (!fields.description) fail(`${file}: description is empty`);
 }
 
+// ── Pi Roam plugins ─────────────────────────────────────────────────────────
+// Pi Roam loads a folder in its plugins folder as one plugin (plugin.json) or as a repository whose
+// package.json names its plugin folders in "chord": { "plugins": [...] }.
+for (const item of items.filter((entry) => entry.kind === "pi-roam-plugin")) {
+  if (!exists(item.source) || !isDirectory(join(root, item.source))) {
+    fail(`pi-roam-plugin ${item.name} source ${item.source} must be a folder`);
+    continue;
+  }
+  let pluginDirs = [item.source];
+  let repoVersion;
+  if (!exists(join(item.source, "plugin.json"))) {
+    let pkg = {};
+    try { pkg = JSON.parse(read(join(item.source, "package.json"))); } catch { /* reported below */ }
+    pluginDirs = (pkg.chord?.plugins ?? []).map((folder) => join(item.source, folder));
+    repoVersion = pkg.version;
+    if (!pluginDirs.length) fail(`pi-roam-plugin ${item.name}: ${item.source} has no plugin.json and no package.json chord.plugins`);
+  }
+  for (const dir of pluginDirs) {
+    let manifest;
+    try { manifest = JSON.parse(read(join(dir, "plugin.json"))); } catch {
+      fail(`pi-roam-plugin ${item.name}: ${dir}/plugin.json is missing or not JSON`);
+      continue;
+    }
+    for (const field of ["name", "version", "title", "description"]) {
+      if (!manifest[field]) fail(`pi-roam-plugin ${item.name}: ${dir}/plugin.json has no ${field}`);
+    }
+    if (repoVersion && manifest.version !== repoVersion) fail(`pi-roam-plugin ${item.name}: ${dir}/plugin.json version ${manifest.version} differs from package.json ${repoVersion}`);
+    if (!exists(join(dir, "README.md"))) fail(`pi-roam-plugin ${item.name}: ${dir}/README.md is missing (Pi Roam requires it)`);
+  }
+}
+
 // ── README rows ─────────────────────────────────────────────────────────────
 function readmeRow(label) {
   const line = read("README.md").split("\n").find((text) => text.startsWith(`| \`${label}\` |`));
@@ -132,6 +217,10 @@ for (const name of packageNames) if (!extensionRow.includes(name)) fail(`README 
 for (const name of extensionRow) if (!packageNames.includes(name)) fail(`README pi-extensions row lists ${name}, which is not a pi extension or package`);
 for (const name of skillNames) if (!skillRow.includes(name)) fail(`README pi-skills row is missing skill ${name}`);
 for (const name of skillRow) if (!skillNames.includes(name)) fail(`README pi-skills row lists ${name}, which is not a pi skill`);
+const roamRow = readmeRow("pi-roam-plugins");
+const roamNames = items.filter((item) => item.kind === "pi-roam-plugin").map((item) => item.name);
+for (const name of roamNames) if (!roamRow.includes(name)) fail(`README pi-roam-plugins row is missing ${name}`);
+for (const name of roamRow) if (!roamNames.includes(name)) fail(`README pi-roam-plugins row lists ${name}, which is not a pi-roam-plugin`);
 
 // ── replaced installers must be gone ────────────────────────────────────────
 for (const gone of ["init_macos.sh", "pi-extensions/setup.sh", "pi-skills/setup.sh", "pi-extensions/manifest.tsv"]) {

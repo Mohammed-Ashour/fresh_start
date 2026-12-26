@@ -1,0 +1,194 @@
+// No needless replays: cancel keeps the session, tool-set changes need no rebuild, rebuilds prefer
+// fork/resume, a real replay keeps tool calls structured. Plus images and Vibe compaction.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { call, collect, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
+
+const until = async (check, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+async function abortAfterFirstDelta(vibe, m, messages) {
+  const controller = new AbortController();
+  const events = [];
+  for await (const e of vibe.streamSimple(m, { messages }, { sessionId: "s1", signal: controller.signal })) {
+    events.push(e);
+    if (e.type === "text_delta") controller.abort();
+  }
+  return events;
+}
+
+test("Esc during a reply cancels the ACP prompt and keeps the session", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const a = user("SLOW please");
+  const events = await abortAfterFirstDelta(vibe, m, [a]);
+  const last = events.at(-1);
+  assert.equal(last.type, "error");
+  assert.equal(last.reason, "aborted");
+  await until(() => box.events("cancel").length === 1);
+  // Pi keeps the aborted reply in the transcript; it must not count as a divergence.
+  const next = await call(vibe, m, [a, last.error, user("try again")]);
+  assert.match(textOf(next.message), /try again/);
+  assert.equal(box.events("initialize").length, 1, "same process");
+  assert.equal(box.events("sessionNew").length, 1, "same session");
+  assert.equal(vibe.pool.stats.replays, 0);
+  assert.match(box.events("prompt").at(-1).text, /interrupted/);
+});
+
+test("Esc during a host tool (no tool result) keeps the session too", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const until = async (check, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+const sys = system("sys", [tool("bash")]);
+  const input = user("USE_TOOL:bash");
+  const parked = await call(vibe, m, [sys, input]);
+  assert.equal(parked.message.stopReason, "toolUse");
+  // The host never answered the call and the user typed something new.
+  const next = await call(vibe, m, [sys, input, parked.message, user("never mind")]);
+  assert.match(textOf(next.message), /never mind/);
+  assert.equal(box.events("sessionNew").length, 1);
+  assert.equal(vibe.pool.stats.replays, 0);
+});
+
+test("a tool-set change updates the bridge without rebuilding; new tools work through call_tool", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const sys = system("sys", [tool("read")]);
+  const a = user("hello");
+  const r1 = await call(vibe, m, [sys, a]);
+  const patch = { role: "system", content: "", toolsAdded: [tool("grep", "search files")], toolsRemoved: [{ name: "read" }], timestamp: Date.now() };
+  const b = user("USE_TOOL:call_tool");
+  const parked = await call(vibe, m, [sys, a, r1.message, patch, b]);
+  assert.equal(box.events("sessionNew").length, 1, "no new session");
+  assert.equal(vibe.pool.stats.replays, 0);
+  const prompt = box.events("prompt").at(-1).text;
+  assert.match(prompt, /tools_changed[\s\S]*grep[\s\S]*no longer available[\s\S]*read/);
+  // The fake calls call_tool with {n:1} (no name): the bridge answers with the available list, not a park.
+  assert.equal(parked.message.stopReason, "stop");
+  assert.match(textOf(parked.message), /Available: grep/);
+});
+
+test("call_tool routes a newly added tool to the host by name", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const sys = system("sys", [tool("read")]);
+  const a = user("hello");
+  const r1 = await call(vibe, m, [sys, a]);
+  const patch = { role: "system", content: "", toolsAdded: [tool("grep")], timestamp: Date.now() };
+  const b = user("CALL_TOOL:grep");
+  const parked = await call(vibe, m, [sys, a, r1.message, patch, b]);
+  const [c] = toolCalls(parked.message);
+  assert.equal(c.name, "grep", "the host runs its own tool name");
+  assert.deepEqual(c.arguments, { n: 5 });
+  const done = await call(vibe, m, [sys, a, r1.message, patch, b, parked.message, result(c, "found")]);
+  assert.match(textOf(done.message), /meta-result:found/);
+  assert.equal(box.events("sessionNew").length, 1);
+});
+
+test("a branch of a conversation forks its Vibe session instead of replaying", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box);
+  const m = model();
+  const sys = system("sys");
+  const a = user("one");
+  const r1 = await call(vibe, m, [sys, a], { sessionId: "main" });
+  const b = user("two");
+  const r2 = await call(vibe, m, [sys, a, r1.message, b], { sessionId: "main" });
+  // A fork of `main` at its latest message, as a new host session (Roam fork, Pi /fork at the end).
+  const forked = await call(vibe, m, [sys, a, r1.message, b, r2.message, user("branch")], { sessionId: "fork" });
+  assert.match(textOf(forked.message), /branch/);
+  assert.equal(box.events("sessionFork").length, 1);
+  assert.equal(vibe.pool.stats.replays, 0);
+  assert.doesNotMatch(box.events("prompt").at(-1).text, /conversation_so_far/);
+  // A branch from the middle cannot be forked (Vibe forks at the end): it is replayed instead.
+  await call(vibe, m, [sys, a, r1.message, user("middle")], { sessionId: "mid" });
+  assert.equal(vibe.pool.stats.replays, 1);
+});
+
+test("an edited transcript is replayed once, with tool calls and results kept structured", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const sys = system("SYSTEM-PROMPT", [tool("read")]);
+  const a = user("USE_TOOL:read");
+  const parked = await call(vibe, m, [sys, a]);
+  const [c] = toolCalls(parked.message);
+  const done = await call(vibe, m, [sys, a, parked.message, result(c, "file body")]);
+  // Edit: same history, a different last user message after a different prefix (retry of an edited turn).
+  const edited = { ...done.message, content: [{ type: "text", text: "something else" }] };
+  await call(vibe, m, [sys, a, parked.message, result(c, "file body"), edited, user("continue")]);
+  const replay = box.events("prompt").at(-1).text;
+  assert.match(replay, /<system_instructions>\nSYSTEM-PROMPT/);
+  assert.match(replay, new RegExp(`<tool_call id="${c.id}" name="read">\\{"n":1\\}</tool_call>`));
+  assert.match(replay, new RegExp(`<tool_result id="${c.id}" name="read">\\nfile body`));
+  assert.match(replay, /continue/);
+  assert.equal(vibe.pool.stats.replays, 1);
+});
+
+test("user images go to Vibe as ACP image blocks when it supports them", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const png = { type: "image", mimeType: "image/png", data: Buffer.from("fake-png").toString("base64") };
+  await call(vibe, model(), [{ role: "user", content: [{ type: "text", text: "what is this" }, png], timestamp: Date.now() }]);
+  assert.equal(box.events("prompt")[0].images, 1);
+});
+
+test("without image support, images become a text placeholder", async (t) => {
+  const box = sandbox(t, { FAKE_NO_IMAGES: "1" });
+  const vibe = makeCore(t, box, { spare: false });
+  const png = { type: "image", mimeType: "image/png", data: "AAAA" };
+  await call(vibe, model(), [{ role: "user", content: [{ type: "text", text: "look" }, png], timestamp: Date.now() }]);
+  const prompt = box.events("prompt")[0];
+  assert.equal(prompt.images, 0);
+  assert.match(prompt.text, /image omitted/);
+});
+
+test("tool-result images go back to Vibe as MCP image content", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const sys = system("sys", [tool("screenshot")]);
+  const input = user("USE_TOOL:screenshot");
+  const parked = await call(vibe, m, [sys, input]);
+  const [c] = toolCalls(parked.message);
+  const withImage = result(c, "here", { content: [{ type: "text", text: "here" }, { type: "image", mimeType: "image/png", data: "AAAA" }] });
+  await call(vibe, m, [sys, input, parked.message, withImage]);
+  assert.equal(box.events("toolResult")[0].images, 1);
+});
+
+test("Vibe starting its own compaction ends the turn with a context-overflow error", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const events = await collect(vibe.streamSimple(model(), { messages: [user("COMPACT")] }, { sessionId: "s1" }));
+  const last = events.at(-1);
+  assert.equal(last.type, "error");
+  assert.match(last.error.errorMessage, /context window exceeded/i);
+});
+
+test("text and thinking stream as balanced blocks with usage", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const { events, message } = await call(vibe, model(), [user("hello")], { reasoning: "high" });
+  const types = events.map((e) => e.type);
+  assert.deepEqual(types, ["start", "thinking_start", "thinking_delta", "thinking_end", "text_start", "text_delta", "text_end", "done"]);
+  assert.equal(message.content[0].thinking, "thinking about it");
+  assert.equal(message.usage.input, 60);
+  assert.equal(message.usage.cacheRead, 40);
+  assert.equal(message.usage.output, 10);
+});
