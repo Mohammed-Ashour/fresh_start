@@ -640,10 +640,12 @@ pick_tty_leave() {
 pick_tty_start() {
     PICK_TTY=0
     [[ -t 0 && -t 1 ]] || return 0
-    PICK_SAVED_TRAPS="$(trap -p INT TERM EXIT WINCH TSTP CONT)"
+    PICK_SAVED_TRAPS="$(trap -p INT QUIT TERM EXIT WINCH TSTP CONT)"
     PICK_STTY="$(stty -g 2>/dev/null)"
     PICK_TTY=1
     trap 'pick_tty_end; exit 130' INT
+    # Ctrl-\ is still a signal key, and QUIT's default kills the shell without running the EXIT trap.
+    trap 'pick_tty_end; exit 131' QUIT
     trap 'pick_tty_end; exit 143' TERM
     trap 'pick_tty_end' EXIT
     trap 'PICK_WINCH=1' WINCH
@@ -684,7 +686,7 @@ pick_tty_end() {
     [[ "$PICK_TTY" == 1 ]] || return 0
     PICK_TTY=0
     pick_tty_leave
-    trap - INT TERM EXIT WINCH TSTP CONT
+    trap - INT QUIT TERM EXIT WINCH TSTP CONT
     eval "$PICK_SAVED_TRAPS"
     if [[ -n "$PICK_ERR_FILE" ]]; then
         exec 2>&9 9>&-

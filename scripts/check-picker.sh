@@ -349,8 +349,10 @@ import fcntl, os, pty, select, signal, struct, sys, termios, time
 work, steps = sys.argv[1], sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
+    # The wrapper stands in for the user's interactive shell, which survives Ctrl-\\. A no-op handler,
+    # not an ignore, so the driver still starts with QUIT at its default.
     os.execv('/bin/bash', ['/bin/bash', '-c',
-        '/bin/bash "$0"; echo "EXIT=$?"; printf AFTER=; stty -a | tr " " "\\n" | grep -E "^-?(icanon|echo)$" | tr "\\n" " "; echo',
+        'trap : QUIT; /bin/bash "$0"; echo "EXIT=$?"; printf AFTER=; stty -a | tr " " "\\n" | grep -E "^-?(icanon|echo)$" | tr "\\n" " "; echo',
         work + '/driver.sh'])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
 out = b''
@@ -437,6 +439,13 @@ PY
     expect_text "pty: Ctrl-C exits 130" "EXIT=130"
     expect_text "pty: echo and line mode are back after Ctrl-C" "AFTER=icanon echo"
     case "$OUT" in *"RESULT="*) fail "pty: Ctrl-C still returned a result" ;; esac
+
+    # 21b2. Ctrl-\ (QUIT) exits 131 and puts the terminal back.
+    OUT="$(pty_run '0.3:\x1b[B' '0.3:\x1c')"
+    expect_text "pty: Ctrl-\\ exits 131" "EXIT=131"
+    expect_text "pty: echo and line mode are back after Ctrl-\\" "AFTER=icanon echo"
+    expect_text "pty: the alternate screen is left after Ctrl-\\" $'\033[?1049l'
+    case "$OUT" in *"RESULT="*) fail "pty: Ctrl-\\ still returned a result" ;; esac
 
     # 21c. TERM exits 143 and puts the terminal back.
     OUT="$(pty_run '0.3:\x1b[B' '0.3:@term')"
