@@ -12,6 +12,7 @@
 //   SLOW                       stream "." every 30 ms until cancelled
 //   COMPACT                    report a Vibe compaction and wait
 //   REFUSE                     end with stopReason "refusal"
+//   GATE                       exit with code 78, as direct mode's dispatch gate does (only when FAKE_DIRECT=1)
 //   NATIVE:<tool>              Vibe 3.x native tool: announce it (`_meta.tool_name` <tool>), ask permission
 //                              with only the call id, reply "native:<optionId|cancelled>"; never runs it
 //   PERMIT:<name>              Vibe 3.x bridged call: announce `mcp_pi.<name>`, ask permission with only
@@ -148,6 +149,7 @@ async function runPrompt(s, blocks, prompt) {
     }
     return { stopReason: "cancelled" };
   }
+  if (text.includes("GATE") && process.env.FAKE_DIRECT === "1") process.exit(78);
   if (text.includes("REFUSE")) return { stopReason: "refusal" };
   const native = text.match(/NATIVE:([\w.-]+)/);
   if (native) {
@@ -256,7 +258,7 @@ const handlers = {
   async initialize() {
     const delay = Number(process.env.FAKE_INIT_DELAY_MS ?? 0);
     if (delay) await new Promise((r) => setTimeout(r, delay));
-    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS, SAVE_DIR: process.env.VIBE_SESSION_LOGGING__SAVE_DIR, APPROVAL: process.env.VIBE_DEFAULT_APPROVAL_POLICY, AUTO_APPROVE: process.env.VIBE_ENABLE_AUTO_APPROVE, MINIMAL_HARNESS: process.env.VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT } });
+    log("initialize", { env: { VIBE_HOME: process.env.VIBE_HOME, VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT, VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS, SAVE_DIR: process.env.VIBE_SESSION_LOGGING__SAVE_DIR, APPROVAL: process.env.VIBE_DEFAULT_APPROVAL_POLICY, AUTO_APPROVE: process.env.VIBE_ENABLE_AUTO_APPROVE, MINIMAL_HARNESS: process.env.VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT, DIRECT: process.env.FAKE_DIRECT === "1" } });
     return {
       protocolVersion: 1,
       agentInfo: { name: "fake-vibe", version: "0.0.1" },

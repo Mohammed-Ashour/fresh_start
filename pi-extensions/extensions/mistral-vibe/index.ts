@@ -49,7 +49,7 @@ export function findResumePoint(branch: readonly EntryLike[], all: readonly Entr
     const other = resumeData(entry);
     if (other && other.sessionId === latest.sessionId && other.count > latest.count) return undefined;
   }
-  return { sessionId: latest.sessionId, count: latest.count, hash: latest.hash };
+  return { ...(latest.direct === true ? { direct: true } : {}), sessionId: latest.sessionId, count: latest.count, hash: latest.hash };
 }
 
 const STAGE_TEXT: Partial<Record<Stage, string>> = {
