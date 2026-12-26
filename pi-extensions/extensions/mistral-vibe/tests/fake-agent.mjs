@@ -120,7 +120,7 @@ async function callTool(s, name, args, prompt) {
     const first = result.content.filter((c) => c.type === "text").map((c) => c.text).join("");
     const still = first.match(/^STILL RUNNING[\s\S]*?callId:? "?([0-9a-f-]{36})/);
     if (!still) break;
-    log("stillRunning", { callId: still[1] });
+    log("stillRunning", { callId: still[1], text: first });
     update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "[waiting]" } });
     result = await mcp(s, "tools/call", { name: "bridge_poll_result", arguments: { callId: still[1] } });
   }
@@ -203,7 +203,7 @@ async function runPrompt(s, blocks, prompt) {
     const parallel = text.match(/USE_TOOLS:([\w,-]+)/);
     const single = text.match(/USE_TOOL:([\w-]+)/);
     const chain = text.match(/CHAIN:([\w-]+)/);
-    const meta = text.match(/CALL_TOOL:([\w-]+)/);
+    const meta = text.match(/CALL_TOOL:([\w.-]+)/);
     const retry = text.match(/RETRY_TOOL:([\w-]+)/);
     const toolWait = text.match(/TOOL_WAIT:([\w-]+)/);
     if (toolWait) {

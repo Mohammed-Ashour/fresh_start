@@ -1281,7 +1281,7 @@ function diff(after: Usage3, before: Usage3): Usage3 {
  * changed (those reach it through the tools_changed note and call_tool). Before it lists, the
  * registry it is about to list.
  */
-function directTools(listed: readonly BridgeTool[] | undefined, current: readonly BridgeTool[]): readonly BridgeTool[] {
+export function directTools(listed: readonly BridgeTool[] | undefined, current: readonly BridgeTool[]): readonly BridgeTool[] {
   if (!listed) return current;
   const now = new Map(current.map((t) => [t.hostName, toolFingerprint(t)]));
   return listed.filter((t) => now.get(t.hostName) === toolFingerprint(t));
