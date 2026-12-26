@@ -402,7 +402,7 @@ pick_read_escape() {
 # pick_read_key: sets PICK_KEY to UP DOWN LEFT RIGHT HOME END PGUP PGDN ESC ENTER SPACE TAB BS or the
 # character typed. Returns 1 at the end of input, 2 when a terminal sends nothing for a second.
 pick_read_key() {
-    local c="" start
+    local c="" start rc
     PICK_KEY=""
     if [[ -n "$PICK_PUSHBACK" ]]; then
         c=$PICK_PUSHBACK
@@ -411,9 +411,12 @@ pick_read_key() {
         # Bash 3.2's read returns 1 both on its timeout and at the end of input (a terminal that hung up
         # while SIGHUP is ignored). A timeout takes a second; an end of input returns at once, so three
         # empty reads in a row that took no time mean the terminal is gone.
+        # A read that a trapped signal (a resize) cut short returns above 128 in newer bash: not a hang-up.
         start=$SECONDS
-        if ! IFS= read -rsn1 -d '' -t 1 c && [[ -z "$c" ]]; then
-            if [[ $SECONDS == "$start" ]]; then
+        IFS= read -rsn1 -d '' -t 1 c
+        rc=$?
+        if [[ $rc -ne 0 && -z "$c" ]]; then
+            if [[ $rc -le 128 && $SECONDS == "$start" ]]; then
                 PICK_EOF=$((PICK_EOF + 1))
                 [[ $PICK_EOF -ge 3 ]] && return 1
             else
@@ -635,6 +638,18 @@ pick_tty_leave() {
     printf '\033[?25h\033[?1049l'
 }
 
+# pick_tty_drain: drops keys typed before the picker was up (while "Checking N items…" ran), so an early
+# Enter does not open a group nobody saw. Needs line mode off; min 0 time 0 makes each read return at once.
+pick_tty_drain() {
+    local n tries=0
+    stty -icanon min 0 time 0 2>/dev/null || return 0
+    while [[ $tries -lt 16 ]]; do
+        n="$(dd bs=4096 count=1 2>/dev/null | wc -c)"
+        [[ ${n// /} -gt 0 ]] || break
+        tries=$((tries + 1))
+    done
+}
+
 # pick_tty_start: on a terminal, saves its settings and traps, holds stderr back in a file, and enters the
 # picker's screen. Without one (the scripted test) it changes nothing.
 pick_tty_start() {
@@ -654,6 +669,7 @@ pick_tty_start() {
     # An error message written on the alternate screen would vanish with it: keep it for pick_tty_end.
     PICK_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/fresh-start-picker.XXXXXX" 2>/dev/null)" || PICK_ERR_FILE=""
     [[ -n "$PICK_ERR_FILE" ]] && exec 9>&2 2>"$PICK_ERR_FILE"
+    pick_tty_drain
     pick_tty_enter
 }
 
