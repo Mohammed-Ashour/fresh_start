@@ -263,5 +263,11 @@ export function vibeEnv(base: NodeJS.ProcessEnv, home: StagedHome): NodeJS.Proce
     VIBE_DEFAULT_APPROVAL_POLICY: "ask",
     VIBE_ENABLE_AUTO_APPROVE: "false",
     VIBE_BYPASS_TOOL_PERMISSIONS: "false",
+    // Vibe 3.2.9 `experimental_minimal_harness_prompt` (verified on 3.2.9; an unknown VIBE_* variable
+    // is ignored, so a later Vibe that drops it fails safe): leaves out Vibe's intro/autonomy
+    // guidance and its packaged self-help skills. The host sends its own instructions. The env
+    // layer wins over Vibe's GrowthBook experiment. Measured on mistral-5-0-flash and -nano:
+    // 10 to 17% fewer input or output tokens, no slower.
+    VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT: "true",
   };
 }
