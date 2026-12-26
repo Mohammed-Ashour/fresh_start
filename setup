@@ -441,7 +441,7 @@ group_status() {
 }
 
 picker() {
-    local cat i state installed total updates changed group=0
+    local cat i state installed total updates changed group=0 total_items checked
     PICK_TITLE="Fresh macOS setup"
     PICK_GROUP_LABELS=()
     PICK_GROUP_KEYS=()
@@ -452,6 +452,10 @@ picker() {
     PICK_ITEM_LABEL=()
     PICK_ITEM_DETAIL=()
     PICK_ITEM_STATE=()
+    # Working out every item's status takes a few seconds; say so at once instead of a blank screen.
+    total_items=${#C_NAME[@]}
+    checked=0
+    printf 'Checking %d items… ' "$total_items"
     while IFS= read -r cat; do
         installed=0
         total=0
@@ -462,6 +466,8 @@ picker() {
         PICK_GROUP_DETAILS+=("$(category_summary "$cat")")
         while IFS= read -r i; do
             state="$(item_state "$i")"
+            checked=$((checked + 1))
+            printf '\rChecking %d items… %d' "$total_items" "$checked"
             total=$((total + 1))
             case "$state" in
                 installed|current) installed=$((installed + 1)) ;;
@@ -477,6 +483,7 @@ picker() {
         PICK_GROUP_STATUS+=("$(group_status "$installed" "$total" "$updates" "$changed")")
         group=$((group + 1))
     done < <(catalog_categories)
+    printf '\r\033[K'
 
     ui_pick || return 0
     run_install "${PICK_RESULT[@]}"
