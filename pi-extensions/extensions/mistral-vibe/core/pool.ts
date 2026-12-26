@@ -106,6 +106,8 @@ export interface TurnRequest {
   mode?: string;
   tools: readonly BridgeTool[];
   systemPrompt: string;
+  /** The host composed `systemPrompt` from every system message (Pi's getCurrentSystemPrompt), so a rebuild needs none of them again. */
+  systemPromptComposed?: boolean;
   signal?: AbortSignal;
   /** A one-off call (a summary): its process is released as soon as the call ends. */
   oneShot?: boolean;
@@ -1214,7 +1216,7 @@ export class VibePool {
     const trailing = messages.slice(lastAssistant + 1);
     const builder = new PromptBuilder(proc.conn.supportsImages);
     if (history.some((m) => m.role !== "system")) this.stats.replays++;
-    renderReplay(builder, history, request.systemPrompt, trailing, directTools(proc.bridge.listedTools, request.tools), this.render);
+    renderReplay(builder, history, request.systemPrompt, trailing, directTools(proc.bridge.listedTools, request.tools), this.render, request.systemPromptComposed);
     worker.told = undefined;
     const note = this.toolChanges(worker, request.tools);
     if (note) builder.text(note);
