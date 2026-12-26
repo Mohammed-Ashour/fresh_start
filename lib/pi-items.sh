@@ -1041,7 +1041,7 @@ roam_source_run() {
     if retired_copy "$name"; then
         copy="$COPY_DIR/$COPY_NAME"
         aside="$(dirname "$COPY_DIR")/.staging/.$COPY_NAME.old.$$"
-        # An interrupt puts the copy back (pi_staging_cleanup).
+        # An interrupt before the source is on any Pi puts the copy back (pi_staging_cleanup).
         STAGING_TMP="$aside.tmp" STAGING_OLD="$aside" STAGING_TARGET="$copy"
         if ! mkdir -p "$(dirname "$aside")" || ! mv "$copy" "$aside"; then
             STAGING_TMP=""
@@ -1059,6 +1059,9 @@ roam_source_run() {
             && ! ROAM_LOG="$("${PI_ROAM_CMD[@]}" plugin remove "$(roam_source_key "$source")" --pi "${pis[k]}" 2>&1 </dev/null)"; then
             :
         elif roam_source_put "$source" "${pis[k]}"; then
+            # The source now claims local.mistralvibe on a Pi: an interrupt from here on must not move
+            # the old copy back (both would load). It stays aside in .staging; a re-run cleans up.
+            [[ -n "$aside" ]] && STAGING_TMP=""
             continue
         fi
         failed="${pis[k]}"
@@ -1096,7 +1099,7 @@ roam_source_run() {
         ui_row "-" "$UI_YELLOW" "$COPY_NAME" "removed" "old copy in ${COPY_DIR/#$HOME/~}; replaced by the $name source"
     fi
     if [[ -n "$ROAM_WAITING" ]]; then
-        ui_note "      Not installed on: $ROAM_WAITING. Once it runs, run ./setup install $name again."
+        ui_note "      Not installed on: $ROAM_WAITING. The old copy is gone from the shared plugins folder, so that Pi has no Mistral Vibe until it runs and you run ./setup install $name again."
     fi
 }
 
