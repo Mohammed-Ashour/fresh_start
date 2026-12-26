@@ -439,10 +439,14 @@ PI_REMOVE_MODE=fail run_setup "mistral-vibe with a failing pi remove exits 0" 0 
 expect_row mistral-vibe "installed" "mistral-vibe installs"
 expect_text "pi remove $OLD_GIT failed" "a failed pi remove is a warning"
 expect_file "$STATE/pi-packages" "$OLD_GIT" "the old package is still listed after a failed removal"
-# Already installed and nothing else changes (the auto-mode re-run case): both sources are removed.
-run_setup "re-run with mistral-vibe installed exits 0" 0 install latest-model
+# Installed, but not in this run's plan: an old package the user put back stays.
+run_setup "run with mistral-vibe installed but not planned exits 0" 0 install latest-model
 expect_row latest-model "up to date" "everything else is up to date"
-expect_row pi-vibe-acp "removed" "pi-vibe-acp is removed next to an installed mistral-vibe"
+expect_pi_removes 2 "pi-vibe-acp stays while mistral-vibe is installed but not in the plan"
+# Planned again and up to date (the re-run case): both sources are removed.
+run_setup "re-run with mistral-vibe installed exits 0" 0 install latest-model mistral-vibe
+expect_row mistral-vibe "up to date" "mistral-vibe is up to date"
+expect_row pi-vibe-acp "removed" "pi-vibe-acp is removed when the plan has an installed mistral-vibe"
 expect_log "pi remove $OLD_GIT" "the git: source with its ref is removed"
 expect_log "pi remove $OLD_NPM" "the npm: source with its version is removed"
 expect_text "Next: run /reload in pi" "a removal asks for /reload"
@@ -658,7 +662,7 @@ expect_roam_removes 0 "the Roam dry run removes nothing"
 # Installed in this run while Pi Roam is stopped: a hint, and the source stays for the next run.
 PI_ROAM_PIS="default:stopped" run_setup "mistral-vibe-roam with Pi Roam stopped exits 0" 0 install mistral-vibe-roam
 expect_row mistral-vibe-roam "installed" "mistral-vibe-roam installs"
-expect_text "checked there on the next ./setup run" "a stopped Pi Roam gets a hint"
+expect_text "checked there the next time ./setup installs or updates its replacement" "a stopped Pi Roam gets a hint"
 expect_roam_removes 0 "nothing is removed while Pi Roam is stopped"
 # The removal fails: a warning, not a failed run.
 PI_ROAM_REMOVE=fail run_setup "mistral-vibe-roam with a failing plugin remove exits 0" 0 install mistral-vibe-roam
@@ -683,6 +687,12 @@ run_setup "mistral-vibe-roam install with the old source present exits 0" 0 inst
 expect_row mistral-vibe-roam "installed" "mistral-vibe-roam installs again"
 expect_log "pi-roam plugin remove dir:/elsewhere/renamed-vibe --pi default" "a source is matched by its plugin name"
 expect_roam_removes 3 "plugin remove ran once per attempt"
+# A source that provides other plugins too is kept with a warning: removing it would remove them as well.
+echo 'dir:/elsewhere/bundle local.mistral-vibe-models","local.bundle-other' >> "$STATE/roam-sources"
+run_setup "mistral-vibe-roam with a shared old source exits 0" 0 install mistral-vibe-roam
+expect_text "provides local.mistral-vibe-models next to other plugins" "a shared source gets a warning"
+expect_roam_removes 3 "a shared source is not removed"
+expect_file "$STATE/roam-sources" 'dir:/elsewhere/bundle local.mistral-vibe-models","local.bundle-other' "the shared source stays"
 unset PI_ROAM_BIN
 
 # 7e. An install made before the junk rule: its state line hashes the checkout's junk too, and the junk
