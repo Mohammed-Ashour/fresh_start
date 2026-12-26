@@ -112,13 +112,13 @@ Vibe 3.2.9 lets the model reach MCP tools only from inside a `run_typescript` sc
 
 Safety checks:
 
-- **At start-up**, the launcher checks the exact Vibe and harness versions and the shape of every internal it touches. On any mismatch it does not start in direct mode; the plugin warns once and uses the normal mode.
-- **Before every model request**, the launcher reads the request body and compares its tool list with the bridge's tools: same names, descriptions and parameter schemas, nothing missing, nothing extra. On a mismatch the worker exits (code 78) before the request is sent, and the turn fails without a retry, because earlier tool calls may already have changed files.
+- **At start-up**, the launcher checks the exact Vibe and harness versions and the shape of every internal it touches. On any mismatch it does not start in direct mode; the plugin warns once and uses the normal mode for the rest of the session.
+- **Before every model request**, the launcher reads the request body and compares its tool list with the bridge's tools: same names, descriptions and parameter schemas, nothing missing, nothing extra. On a mismatch the worker exits (code 78) before the request is sent. That turn fails without a retry, because earlier tool calls may already have changed files; the plugin warns once, stops its idle direct-mode processes, and runs the rest of the session in the normal mode.
 - The agent profile still denies Vibe's own tools, and the permission checks below still apply.
 
-Measured on mistral-5-0-flash and mistral-5-0-nano: about 11% less wall time than the normal mode, with no extra test failures (see [BENCHMARK.md](BENCHMARK.md#direct-mode)). It relies on Vibe internals, so it stays off by default and pinned to one Vibe release.
+Measured on mistral-5-0-flash and mistral-5-0-nano: 11.8% and 10.6% less mean wall time than the normal mode (the Nano interval includes zero), with no extra test failures (see [BENCHMARK.md](BENCHMARK.md#direct-mode)). It relies on Vibe internals, so it stays off by default and pinned to one Vibe release.
 
-Limits: Vibe's 60 s cap on MCP tool calls still applies (the poll path handles longer tools). A conversation that compacts inside Vibe with no tools fails in this mode. A stored session from the normal mode is not resumed in direct mode, or the other way round; it replays once instead.
+Limits: Vibe's 60 s cap on MCP tool calls still applies (the poll path handles longer tools). When Vibe compacts its own context it sends a request without tools, which the request check refuses: that turn fails and the session continues in the normal mode. A stored session from the normal mode is not resumed in direct mode, or the other way round; it replays once instead.
 
 ## Settings
 
@@ -135,7 +135,7 @@ All optional, read from the environment.
 | `MISTRAL_VIBE_STEER` | `inline` | `followup` always sends steering as a separate prompt; `off` reproduces the old lost-message bug (diagnostics only). Any other value warns and uses `inline` |
 | `MISTRAL_VIBE_CACHE_DIR` | `~/Library/Caches/mistral-vibe` (macOS), else `$XDG_CACHE_HOME/mistral-vibe` | Model list, prewarm hints, and Vibe's session logs (`sessions/`, 0700, pruned after 30 days) |
 | `MISTRAL_VIBE_DEBUG` | off | Path of a JSONL file (0600) for timing and turn-path events (no message content) |
-| `MISTRAL_VIBE_DIRECT` | off | `1` turns on the experimental direct mode: the model calls Pi's tools directly instead of through `run_typescript`. It only runs on Vibe 3.2.9 with harness 0.1.53, and falls back to the normal mode with one warning on anything else. See [Direct mode](#direct-mode-experimental) |
+| `MISTRAL_VIBE_DIRECT` | off | `1` turns on the experimental direct mode: the model calls Pi's tools directly instead of through `run_typescript`. If it cannot start (anything but Vibe 3.2.9 with harness 0.1.53 installed as a Python console script) or its request check fires, the plugin warns once and uses the normal mode for the rest of the session. Any value other than `1` or `0` warns and leaves it off. See [Direct mode](#direct-mode-experimental) |
 
 Temp folders are named `mistral-vibe-home-<pid>-*` and `mistral-vibe-cwd-<pid>-*` (0700). The staged home holds copies of Vibe's OAuth tokens, so each start removes those whose process is gone (after a crash or `kill -9`).
 

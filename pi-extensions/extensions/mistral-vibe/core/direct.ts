@@ -24,6 +24,9 @@ export function aliases(tools: readonly BridgeTool[]): readonly BridgeTool[] {
   });
 }
 
+/** Exit status of the dispatch gate below; the pool switches to the normal mode when it sees it. */
+export const DIRECT_GATE_EXIT = 78;
+
 // Embedded for the bundled Roam facet. Nothing is installed into the Python environment.
 export const launcher = String.raw`
 import inspect, sys
@@ -127,7 +130,7 @@ def verify(request):
         try:
             print("Direct MCP gate refused model request: unexpected tool surface",file=sys.stderr,flush=True)
         finally:
-            os._exit(78)
+            os._exit(${DIRECT_GATE_EXIT})
 
 # Mark provider I/O so an alternate endpoint or redirect cannot bypass
 # verification. Keep the path check as an independent backstop.
