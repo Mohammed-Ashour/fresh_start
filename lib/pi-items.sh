@@ -1,7 +1,8 @@
 #!/bin/bash
 #
-# lib/pi-items.sh - the copy and package families of lib/kinds.tsv: copy pi extensions, skills, and prompt
-# templates from this repo, and install pinned pi packages. One implementation serves every copy kind.
+# lib/pi-items.sh - the copy, package, and source families of lib/kinds.tsv: copy pi extensions, skills, and
+# prompt templates from this repo, and install pinned pi packages and Pi Roam plugin sources. One
+# implementation serves every copy kind.
 #
 # State: each target folder keeps .fresh-start-state with "name<TAB>hash" lines, where the hash covers
 # the file or folder as installed. A target that still matches its recorded hash is an unedited copy
@@ -17,6 +18,13 @@ PI_ROAM_APP="${PI_ROAM_APP:-/Applications/Pi Roam.app}"
 PI_ROAM_CMD=()
 # Extensions that were replaced. An installed copy is removed so it does not load next to its replacement.
 RETIRED_EXTENSIONS="auto-mode"
+# Folders that earlier versions of this repository copied, and that a catalog item now installs another way, one
+# per line: "replacement target-folder-function name". Both would load the same provider, so the copy goes once
+# the replacement is installed; a copy with local edits stays unless --force is given. See retire_copies.
+RETIRED_COPIES='
+mistral-vibe pi_extensions_dir mistral-vibe
+mistral-vibe-roam roam_plugins_dir mistral-vibe-roam
+'
 # Third-party pi packages that a catalog item replaced, one per line: "replacement label source...". A pi
 # package that `pi list` shows at one of the sources (with or without an @ref) is removed with `pi remove`
 # once the replacement is installed, or in a dry run planned. See retire_pi_packages.
@@ -319,13 +327,77 @@ pi_state() {
     fi
 }
 
-# pi_package_state INDEX: prints installed | missing | unknown (pi is not on PATH). `pi list` prints each
-# configured package source on its own indented line, such as "  npm:pi-web-access@0.48.0".
+# retired_copy NAME: sets COPY_DIR and COPY_NAME to the folder an earlier version of this repository copied for
+# the catalog item NAME (RETIRED_COPIES). Fails when there is none on disk.
+COPY_DIR=""
+COPY_NAME=""
+retired_copy() {
+    local replacement folder name
+    while read -r replacement folder name; do
+        [[ "$replacement" == "$1" ]] || continue
+        COPY_DIR="$("$folder")"
+        COPY_NAME="$name"
+        [[ -e "$COPY_DIR/$name" || -L "$COPY_DIR/$name" ]]
+        return
+    done <<< "$RETIRED_COPIES"
+    return 1
+}
+
+# retired_copy_edited: 0 when the copy retired_copy found is not what the installer recorded. Its source is no
+# longer in this repository, so a copy without a state line counts as edited too.
+retired_copy_edited() {
+    local path="$COPY_DIR/$COPY_NAME" previous
+    previous="$(state_get "$COPY_DIR/.fresh-start-state" "$COPY_NAME")"
+    [[ -n "$previous" ]] || return 0
+    [[ "$(hash_item "$path")" == "$previous" ]] && return 1
+    # The hash from before the junk rule, as in pi_state.
+    [[ -d "$path" && ! -L "$path" && "$(HASH_WITH_JUNK=true hash_item "$path")" == "$previous" ]] && return 1
+    return 0
+}
+
+# retired_copy_blocks NAME: 0 when an edited copy holds the place of the catalog item NAME.
+retired_copy_blocks() {
+    retired_copy "$1" && retired_copy_edited
+}
+
+# pi_keep_copy_row INDEX: the row of a package or source that waits for its edited old copy.
+pi_keep_copy_row() {
+    retired_copy "${C_NAME[$1]}"
+    ui_row "!" "$UI_YELLOW" "${C_NAME[$1]}" "local changes, kept" "in ${COPY_DIR/#$HOME/~}/$COPY_NAME; use --force to replace it"
+    RESULT_KEPT+=("${C_NAME[$1]}")
+}
+
+# retire_copies: removes the folders in RETIRED_COPIES whose replacement is ready, with their state lines.
+retire_copies() {
+    local replacement folder name index
+    while read -r replacement folder name; do
+        [[ -n "$replacement" ]] || continue
+        replacement_ready "$replacement" || continue
+        retired_copy "$replacement" || continue
+        if [[ "$FORCE" != true ]] && retired_copy_edited; then
+            ui_warn "The old copy $COPY_DIR/$name has local changes, so it was kept. It clashes with the installed $replacement. Re-run with --force to remove it."
+        elif [[ "$DRY_RUN" == true ]]; then
+            ui_row "-" "$UI_YELLOW" "$name" "would remove" "old copy in ${COPY_DIR/#$HOME/~}; replaced by the $replacement source"
+        elif rm -rf "${COPY_DIR:?}/${name:?}"; then
+            state_remove "$COPY_DIR/.fresh-start-state" "$name"
+            index="$(catalog_index "$replacement")" && pi_notify "$index"
+            ui_row "-" "$UI_YELLOW" "$name" "removed" "old copy in ${COPY_DIR/#$HOME/~}; replaced by the $replacement source"
+        else
+            ui_warn "Could not remove the old copy $COPY_DIR/$name, which clashes with the installed $replacement. Remove it by hand."
+        fi
+    done <<< "$RETIRED_COPIES"
+}
+
+# pi_package_state INDEX: prints installed | missing | changed (missing, and an edited old copy holds its place) |
+# unknown (pi is not on PATH). `pi list` prints each configured package source on its own indented line, such as
+# "  npm:pi-web-access@0.48.0".
 pi_package_state() {
     local source="${C_SOURCE[$1]}"
     command -v pi >/dev/null 2>&1 || { echo unknown; return 0; }
     if pi list 2>/dev/null | sed 's/^[[:space:]]*//' | grep -Fxq "$source"; then
         echo installed
+    elif retired_copy_blocks "${C_NAME[$1]}"; then
+        echo changed
     else
         echo missing
     fi
@@ -451,7 +523,7 @@ pi_migrations() {
     return 0
 }
 
-# replacement_ready NAME: 0 when the catalog item NAME is installed, or in a dry run in this run's plan.
+# replacement_ready NAME: 0 when the catalog item NAME is installed, or in a dry run would be after this run.
 # setup retires what it replaced after the plan ran, so a failed install never removes the old one. Only a
 # run whose plan has the replacement retires anything: an old plugin the user put back on purpose stays
 # until they install or update the replacement again.
@@ -459,13 +531,18 @@ replacement_ready() {
     local i target
     i="$(catalog_index "$1")" || return 1
     pi_planned "$i" || return 1
-    [[ "$DRY_RUN" == true ]] && return 0
+    if [[ "$DRY_RUN" == true ]]; then
+        # Not when the run would skip or keep it, such as a pi package without pi.
+        name_in "$1" ${RESULT_CHANGED[@]+"${RESULT_CHANGED[@]}"} ${RESULT_ALREADY[@]+"${RESULT_ALREADY[@]}"}
+        return
+    fi
     case "${C_FAMILY[i]}" in
         copy)
             target="$(pi_target_dir "${C_KIND[i]}")/$(pi_item_name "$i")"
             [[ -e "$target" || -L "$target" ]]
             ;;
         package) [[ "$(pi_package_state "$i")" == installed ]] ;;
+        source) [[ "$(roam_source_state "$i")" == installed ]] ;;
         *) system_installed "$i" ;;
     esac
 }
@@ -740,11 +817,16 @@ pi_run() {
     RESULT_CHANGED+=("$name")
 }
 
-# pi_package_run INDEX: installs the pinned npm package through pi. Packages that pi already lists at this
-# source are reported as already set up by setup before this runs.
+# pi_package_run INDEX ACTION: installs the pinned package through pi, or with ACTION keep says that an edited
+# old copy holds its place. Packages that pi already lists at this source are reported as already set up by
+# setup before this runs.
 pi_package_run() {
     local i=$1 name="${C_NAME[$1]}" source="${C_SOURCE[$1]}" detail log
     detail="$(catalog_description "$i")"
+    if [[ "$2" == keep ]]; then
+        pi_keep_copy_row "$i"
+        return 0
+    fi
     if ! pi_cli_ready; then
         ui_row "!" "$UI_YELLOW" "$name" "skipped" "pi is not on PATH; then run: pi install $source"
         RESULT_SKIPPED+=("$name")
@@ -798,6 +880,227 @@ roam_pis() {
             name = substr($0, RSTART + 8, RLENGTH - 9)
             if (match($0, /"state":"[^"]*"/)) print name "\t" substr($0, RSTART + 9, RLENGTH - 10)
         }'
+}
+
+# roam_scan_pis: sets ROAM_RUNNING to the names of the running Pis and ROAM_WAITING to the others as
+# "name (state), ...". A CLI without `list` only answers for the default Pi (`pi-roam status`).
+ROAM_RUNNING=()
+ROAM_WAITING=""
+roam_scan_pis() {
+    local pis name state status code=0
+    ROAM_RUNNING=()
+    ROAM_WAITING=""
+    if ! pis="$(roam_pis </dev/null)"; then
+        status="$("${PI_ROAM_CMD[@]}" status 2>/dev/null </dev/null)" || code=$?
+        if [[ $code -eq 0 && "$status" != "not running"* ]]; then ROAM_RUNNING=(default); fi
+        return 0
+    fi
+    while IFS=$'\t' read -r name state; do
+        [[ -n "$name" ]] || continue
+        if [[ "$state" == running ]]; then
+            ROAM_RUNNING+=("$name")
+        else
+            ROAM_WAITING="${ROAM_WAITING:+$ROAM_WAITING, }$name ($state)"
+        fi
+    done <<< "$pis"
+}
+
+# roam_source_at SOURCE PI: sets ROAM_AT to where the Pi's plugin source for SOURCE's repository stands, whatever
+# its ref: its label such as "git:github.com/owner/repo@v1.0.0", "broken <label>" when it is listed but no
+# version of it runs, or "" when it is not listed. Fails when the Pi's sources cannot be read. Pi Roam keys a
+# source by its repository ("source":"git:github.com/owner/repo") and shows the ref in its label.
+ROAM_AT=""
+roam_source_at() {
+    local source="$1" json
+    ROAM_AT=""
+    json="$("${PI_ROAM_CMD[@]}" plugin sources --json --pi "$2" 2>/dev/null </dev/null)" || return 1
+    [[ "$json" == *'"sources":['* ]] || return 1
+    ROAM_AT="$(printf '%s' "$json" | awk -v key="$(roam_source_key "$source")" '{
+        n = split($0, parts, /"source":"/)
+        for (k = 2; k <= n; k++) {
+            if (substr(parts[k], 1, index(parts[k], "\"") - 1) != key) continue
+            label = key
+            if (match(parts[k], /"label":"[^"]*"/)) label = substr(parts[k], RSTART + 9, RLENGTH - 10)
+            print (parts[k] ~ /"running":null/ ? "broken " : "") label
+            exit
+        }
+    }')"
+}
+
+# roam_source_key SOURCE: the source without its ref ("npm:@scope/name@1.0.0" keeps its scope).
+roam_source_key() {
+    case "$1" in
+        npm:@*@*|git:*@*|npm:[!@]*@*) printf '%s' "${1%@*}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# roam_source_state INDEX: prints installed (every running Pi has the pinned source) | update (each has it, one at
+# another ref) | missing | changed (not installed, and an edited old copy holds its place) | unchecked (no
+# running Pi to ask, so nothing can be installed either).
+roam_source_state() {
+    local i=$1 source="${C_SOURCE[$1]}" pi_name state=installed
+    pi_roam_command || { echo unchecked; return 0; }
+    roam_scan_pis
+    [[ ${#ROAM_RUNNING[@]} -gt 0 ]] || { echo unchecked; return 0; }
+    for pi_name in "${ROAM_RUNNING[@]}"; do
+        roam_source_at "$source" "$pi_name" || { echo unchecked; return 0; }
+        if [[ -z "$ROAM_AT" ]]; then
+            state=missing
+        elif [[ "$ROAM_AT" != "$source" && "$state" == installed ]]; then
+            state=update
+        fi
+    done
+    if [[ "$state" != installed ]] && retired_copy_blocks "${C_NAME[i]}"; then state=changed; fi
+    echo "$state"
+}
+
+# roam_source_put SOURCE PI: installs SOURCE on the Pi. Whether it runs there afterwards decides, not the exit
+# status: `plugin install` exits 0 without changing anything for a repository listed at another ref, and 1 when
+# an unrelated plugin fails to load. Leaves the CLI's output in ROAM_LOG.
+ROAM_LOG=""
+roam_source_put() {
+    local code=0
+    ROAM_LOG="$("${PI_ROAM_CMD[@]}" plugin install "$1" --yes --pi "$2" 2>&1 </dev/null)" || code=$?
+    roam_source_at "$1" "$2" && [[ "$ROAM_AT" == "$1" ]] || return 1
+    if [[ $code -ne 0 ]]; then
+        ui_warn "Pi $2 installed $1, but pi-roam reported problems:"
+        printf '%s\n' "$ROAM_LOG" | tail -n 20 | sed 's/^/      /' >&2
+    fi
+}
+
+# roam_source_undo SOURCE PI PREVIOUS: takes SOURCE off the Pi again and puts back PREVIOUS (a label, or "").
+roam_source_undo() {
+    local source="$1" pi_name="$2" previous="${3#broken }" log
+    if roam_source_at "$source" "$pi_name" && [[ -n "$ROAM_AT" && "${ROAM_AT#broken }" != "$previous" ]]; then
+        "${PI_ROAM_CMD[@]}" plugin remove "$(roam_source_key "$source")" --pi "$pi_name" >/dev/null 2>&1 </dev/null
+        ROAM_AT=""
+    fi
+    [[ -n "$previous" && -z "$ROAM_AT" ]] || return 0
+    log="$ROAM_LOG"
+    roam_source_put "$previous" "$pi_name" \
+        || ui_warn "Pi $pi_name lost $previous. Put it back with: pi-roam plugin install $previous --pi $pi_name"
+    ROAM_LOG="$log"
+}
+
+# roam_source_skip INDEX WHY: the row of a source that no Pi can take now.
+roam_source_skip() {
+    ui_row "!" "$UI_YELLOW" "${C_NAME[$1]}" "skipped" "$2; then run: ./setup install ${C_NAME[$1]}"
+    RESULT_SKIPPED+=("${C_NAME[$1]}")
+}
+
+# roam_source_run INDEX ACTION: installs the pinned plugin source on every running Pi that lacks it (ACTION is
+# install | update | keep). Only a running Pi can install a source, so without one the item is skipped.
+#
+# Pi Roam refuses a source whose plugin another folder claims, judged by what it last applied. An old copy
+# (RETIRED_COPIES) is therefore moved aside and applied away first. It is deleted once every running Pi has the
+# source; if one fails, the sources go back to what they were and the copy returns.
+#
+# `plugin install` leaves a repository listed at another ref alone, and `plugin update` skips pinned sources, so
+# changing the ref is a remove and an install. A plugin keeps its data when its source is removed.
+roam_source_run() {
+    local i=$1 action=$2 name="${C_NAME[$1]}" source="${C_SOURCE[$1]}" code=0 pi_name k failed="" log=""
+    local detail glyph="+" verb=installed dry_verb="would install" copy="" aside=""
+    local pis=() before=()
+    detail="$(catalog_description "$i")"
+    if [[ "$action" == keep ]]; then
+        pi_keep_copy_row "$i"
+        return 0
+    fi
+    if [[ "$action" == update ]]; then glyph="↑" verb=updated dry_verb="would update"; fi
+    pi_roam_command || code=$?
+    if [[ $code -eq 2 ]]; then
+        ui_warn "PI_ROAM_BIN=$PI_ROAM_BIN is not an executable file, so $name was not installed."
+        roam_source_skip "$i" "fix or unset PI_ROAM_BIN"
+        return 0
+    elif [[ $code -ne 0 ]]; then
+        roam_source_skip "$i" "Pi Roam is not installed (brew install --cask pi-roam)"
+        return 0
+    fi
+    roam_scan_pis
+    if [[ ${#ROAM_RUNNING[@]} -eq 0 ]]; then
+        roam_source_skip "$i" "Pi Roam is not running${ROAM_WAITING:+: $ROAM_WAITING}; start it"
+        return 0
+    fi
+    for pi_name in "${ROAM_RUNNING[@]}"; do
+        if ! roam_source_at "$source" "$pi_name"; then
+            ui_row "✗" "$UI_RED" "$name" "cannot read sources" "pi-roam plugin sources --json --pi $pi_name failed; nothing was changed"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        [[ "$ROAM_AT" == "$source" ]] && continue
+        pis+=("$pi_name")
+        before+=("$ROAM_AT")
+    done
+    if [[ "$DRY_RUN" == true ]]; then
+        ui_row "$glyph" "$UI_GREEN" "$name" "$dry_verb" "$detail"
+        RESULT_CHANGED+=("$name")
+        return 0
+    fi
+
+    if retired_copy "$name"; then
+        copy="$COPY_DIR/$COPY_NAME"
+        aside="$(dirname "$COPY_DIR")/.staging/.$COPY_NAME.old.$$"
+        # An interrupt before the source is on any Pi puts the copy back (pi_staging_cleanup).
+        STAGING_TMP="$aside.tmp" STAGING_OLD="$aside" STAGING_TARGET="$copy"
+        if ! mkdir -p "$(dirname "$aside")" || ! mv "$copy" "$aside"; then
+            STAGING_TMP=""
+            ui_row "✗" "$UI_RED" "$name" "replace failed" "could not move the old copy $copy"
+            RESULT_FAILED+=("$name")
+            return 1
+        fi
+        # A failing apply can be about another plugin; the install below shows whether this one is free.
+        for pi_name in "${ROAM_RUNNING[@]}"; do
+            "${PI_ROAM_CMD[@]}" apply --pi "$pi_name" >/dev/null 2>&1 </dev/null
+        done
+    fi
+    for ((k = 0; k < ${#pis[@]}; k++)); do
+        if [[ -n "${before[k]}" ]] \
+            && ! ROAM_LOG="$("${PI_ROAM_CMD[@]}" plugin remove "$(roam_source_key "$source")" --pi "${pis[k]}" 2>&1 </dev/null)"; then
+            :
+        elif roam_source_put "$source" "${pis[k]}"; then
+            # The source now claims local.mistralvibe on a Pi: an interrupt from here on must not move
+            # the old copy back (both would load). It stays aside in .staging; a re-run cleans up.
+            [[ -n "$aside" ]] && STAGING_TMP=""
+            continue
+        fi
+        failed="${pis[k]}"
+        roam_source_undo "$source" "$failed" "${before[k]}"
+        log="$ROAM_LOG"
+        break
+    done
+    if [[ -n "$failed" ]]; then
+        if [[ -n "$aside" ]]; then
+            while [[ $k -gt 0 ]]; do
+                k=$((k - 1))
+                roam_source_undo "$source" "${pis[k]}" "${before[k]}"
+            done
+            if mv "$aside" "$copy"; then
+                for pi_name in "${ROAM_RUNNING[@]}"; do
+                    "${PI_ROAM_CMD[@]}" apply --pi "$pi_name" >/dev/null 2>&1 </dev/null \
+                        || ui_warn "pi-roam apply --pi $pi_name failed after the old copy was put back. Press Apply on Pi Roam's Plugins page."
+                done
+            else
+                ui_warn "Could not put back $copy; it is at $aside"
+            fi
+            STAGING_TMP=""
+        fi
+        ui_row "✗" "$UI_RED" "$name" "plugin install failed" "on Pi $failed${aside:+; the old copy still works}; retry: ./setup install $name"
+        printf '%s\n' "$log" | tail -n 20 | sed 's/^/      /' >&2
+        RESULT_FAILED+=("$name")
+        return 1
+    fi
+    ui_row "$glyph" "$UI_GREEN" "$name" "$verb" "$detail"
+    RESULT_CHANGED+=("$name")
+    if [[ -n "$aside" ]]; then
+        STAGING_TMP=""
+        rm -rf "$aside"
+        state_remove "$COPY_DIR/.fresh-start-state" "$COPY_NAME"
+        ui_row "-" "$UI_YELLOW" "$COPY_NAME" "removed" "old copy in ${COPY_DIR/#$HOME/~}; replaced by the $name source"
+    fi
+    if [[ -n "$ROAM_WAITING" ]]; then
+        ui_note "      Not installed on: $ROAM_WAITING. The old copy is gone from the shared plugins folder, so that Pi has no Mistral Vibe until it runs and you run ./setup install $name again."
+    fi
 }
 
 # roam_apply_pi NAME: runs `pi-roam apply --pi NAME`, or says it would in a dry run.

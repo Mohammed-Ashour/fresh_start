@@ -42,15 +42,15 @@ Selecting an item also selects what it needs: `mini-agents` brings `pi-web-acces
 | `pi-roam-plugins` | mistral-vibe-roam |
 | `pi-skills` | agdr-decide, agdr-visualize, architecture-context, codebase-cleanup-audit, deep-module-reviewer, frontend-skill, grill-me, handoff, presentation, plain-docs, ponytail, ponytail-audit, ponytail-review, pr-description, pr-review-guide, pr-splitter, review-html, review-story, science-pr-review, security-best-practices, show-me, simplify, skipper-audit, skipper-core, skipper-implement, skipper-review, skipper-review-deep, skipper-teach, skipper-test-coverage, unit-test-aaa, unslop |
 
-`./setup list <category>` shows where each item stands. Here, one extension has a newer copy in the repository:
+`./setup list <category>` shows where each item stands. Here, one extension has a newer copy in the repository (the picture is from when `mistral-vibe` was still copied from here; it is a pinned package now):
 
 ![./setup list pi-extensions: thirteen items up to date or installed, and mistral-vibe with an update available](docs/media/setup-list.png)
 
-## Pi extensions in this repository
+## Pi extensions
 
 Some of the extensions:
 
-- **Mistral Vibe** (`mistral-vibe`, plus `mistral-vibe-roam` for Pi Roam) runs Mistral's models in Pi through Vibe's local `vibe-acp`. A prewarmed session starts answering the first message in about half a second, a message you type while Vibe works reaches it, and every file read, edit and command goes through Pi's own tools. On the [benchmark](pi-extensions/extensions/mistral-vibe/BENCHMARK.md#against-plain-vibe) it matches plain `vibe` on speed with half the input tokens. See its [README](pi-extensions/extensions/mistral-vibe/README.md).
+- **Mistral Vibe** (`mistral-vibe`, plus `mistral-vibe-roam` for Pi Roam) runs Mistral's models in Pi through Vibe's local `vibe-acp`. A prewarmed session starts answering the first message in about half a second, a message you type while Vibe works reaches it, and every file read, edit and command goes through Pi's own tools. On the [benchmark](https://github.com/Mohammed-Ashour/pi-mistral-vibe/blob/v0.1.0/BENCHMARK.md#against-plain-vibe) it matches plain `vibe` on speed with half the input tokens. It lives in its own repository, [pi-mistral-vibe](https://github.com/Mohammed-Ashour/pi-mistral-vibe), and `./setup` installs a pinned version.
 - **Permission Gate** asks only before risky commands, such as a force push or deleting files outside the project, and blocks catastrophic ones in every mode.
 - **Mini Agents** starts named background agents that you or the model can watch, message and stop.
 - **Context Usage** puts a bar in the footer that shows what fills the context window; `/context` breaks it down.

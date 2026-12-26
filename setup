@@ -62,7 +62,7 @@ Commands:
   (none)                       Open the picker (interactive terminal only)
   install <name|category>...   Install items or whole categories; required items come along
   list [category]              Show every item with its status
-  update [name...]             Update installed pi items whose repository copy changed
+  update [name...]             Update installed pi items whose repository copy or pinned Roam source changed
 
 Options:
   --all        Every item, same as "install all"
@@ -117,10 +117,13 @@ machine_run() { system_run "$1" "$2"; }
 copy_state() { pi_state "$1"; }
 copy_run() { pi_run "$1" "$2"; }
 package_state() { pi_package_state "$1"; }
-package_run() { pi_package_run "$1"; }
+package_run() { pi_package_run "$1" "$2"; }
+source_state() { roam_source_state "$1"; }
+source_run() { roam_source_run "$1" "$2"; }
 
 # item_state INDEX: installed | outdated | missing (machine), new | current | update | changed (copy),
-# installed | missing | unknown (package).
+# installed | missing | changed | unknown (package), installed | update | missing | changed | unchecked (source).
+# A package or source is changed while an edited copy from before it was one holds its place (RETIRED_COPIES).
 item_state() {
     "${C_FAMILY[$1]}_state" "$1"
 }
@@ -132,25 +135,30 @@ item_label() {
         current) printf 'up to date' ;;
         update|outdated) printf 'update available' ;;
         changed) printf 'local changes' ;;
+        unchecked) printf 'not checked' ;;
         *) printf 'pi package' ;;
     esac
 }
 
 # item_plan INDEX: prints already | install | update | overwrite | current | keep | skip | absent | ignore.
-# absent: an update skips items that are not installed. ignore: update covers copied items only.
-# Machine and package items are installed or not; copied items follow their hash state.
+# absent: an update skips items that are not installed. ignore: update covers copied items and Pi Roam plugin
+# sources only. Copied items follow their hash state; the others are installed or not, or at another version.
 item_plan() {
     local i=$1 family state
     family="${C_FAMILY[i]}"
     state="$(item_state "$i")"
     if [[ "$MODE" == update ]]; then
-        [[ "$family" == copy ]] || { echo ignore; return 0; }
-        [[ "$state" == new ]] && { echo absent; return 0; }
+        case "$family:$state" in
+            copy:new) echo absent; return 0 ;;
+            copy:*|source:installed|source:update) ;;
+            *) echo ignore; return 0 ;;
+        esac
     fi
     if [[ "$family" != copy ]]; then
         case "$state" in
             installed) echo already ;;
-            outdated) echo update ;;
+            outdated|update) echo update ;;
+            changed) if [[ "$FORCE" == true ]]; then echo install; else echo keep; fi ;;
             *) echo install ;;
         esac
         return 0
@@ -205,6 +213,16 @@ plan_has_roam_work() {
     local k
     for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
         case "${PLAN_ACTION[k]}" in absent|ignore) continue ;; esac
+        pi_notifies_roam "${PLAN_IDX[k]}" && return 0
+    done
+    return 1
+}
+
+# A Pi Roam plugin the plan installs, updates, or overwrites.
+plan_reloads_roam() {
+    local k
+    for ((k = 0; k < ${#PLAN_IDX[@]}; k++)); do
+        case "${PLAN_ACTION[k]}" in install|update|overwrite) ;; *) continue ;; esac
         pi_notifies_roam "${PLAN_IDX[k]}" && return 0
     done
     return 1
@@ -333,8 +351,10 @@ execute_plan() {
                 ;;
         esac
     done
-    # Third-party pi packages and Pi Roam plugin sources that a catalog item replaced go once the
-    # replacement is installed (planned, in a dry run), so a failed install never removes the old one.
+    # Copies from earlier versions of this repository, third-party pi packages, and Pi Roam plugin sources that
+    # a catalog item replaced go once the replacement is installed (planned, in a dry run), so a failed
+    # install never removes the old one.
+    retire_copies
     if plan_has_pi_work; then retire_pi_packages; fi
     if plan_has_roam_work; then retire_roam_sources; fi
 }
@@ -394,6 +414,9 @@ run_selection() {
     keep=$(plan_count keep)
     if [[ "$keep" -gt 0 && "$FORCE" != true ]]; then
         ui_warn "Kept with local changes: $(plan_item_names keep). Re-run with --force to replace them."
+    fi
+    if plan_reloads_roam; then
+        ui_warn "Installing or updating a Pi Roam plugin reloads every running Pi in Pi Roam, which aborts runs in progress there."
     fi
     if [[ "$interactive_prompts" == true ]] && plan_has_work; then
         if ! ui_confirm "Continue?" Y; then
@@ -511,7 +534,7 @@ cmd_list() {
                 installed|current) glyph="✓"; color="$UI_GREEN" ;;
                 update|outdated) glyph="↑"; color="$UI_GREEN" ;;
                 changed) glyph="!"; color="$UI_YELLOW" ;;
-                unknown) glyph="•"; color="$UI_DIM" ;;
+                unknown|unchecked) glyph="•"; color="$UI_DIM" ;;
                 *) glyph="○"; color="$UI_DIM" ;;
             esac
             ui_row "$glyph" "$color" "${C_NAME[i]}" "$(item_label "$state")" "$(catalog_description "$i")"

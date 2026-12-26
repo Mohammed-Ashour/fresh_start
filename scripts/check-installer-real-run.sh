@@ -13,7 +13,8 @@
 # trailing newline; a re-run reports up to date; retired auto-mode is removed even when everything
 # else is current; and the replaced pi-vibe-acp package and mistral-vibe-models Roam source are removed
 # only once mistral-vibe / mistral-vibe-roam is installed (a dry run, a failed removal, and a stopped Pi
-# Roam change nothing).
+# Roam change nothing). Both install from their git source, and the folders that earlier versions copied
+# are removed once that worked, put back when it did not, and kept when edited (unless --force).
 #
 # Fixture items from scripts/fixtures/installer run in a sandbox copy of setup and lib/: junk files are
 # never copied or hashed, npm dependencies install into the staged copy, a git: pi package installs
@@ -77,6 +78,8 @@ case "$1" in
         exit 0
         ;;
     install)
+        # PI_INSTALL_MODE=fail: the install fails and nothing is listed.
+        [[ "${PI_INSTALL_MODE:-ok}" != fail ]] || { echo "Error: simulated install failure" >&2; exit 1; }
         echo "$2" >> "$SHIM_STATE/pi-packages"
         echo "Installed $2"
         exit 0
@@ -124,8 +127,13 @@ SHIM
 # the Pis as name:state words (default "default:running"). `list --json` prints them like the real CLI, or
 # fails when PI_ROAM_LIST=fail (an older CLI); `status` answers for the default Pi and, like the real CLI,
 # exits 1 with "not running" when it is stopped; `apply --pi NAME` logs. `plugin sources --json --pi NAME`
-# prints the sources in $SHIM_STATE/roam-sources ("source plugin" lines) in the real CLI's JSON shape, for a
-# running Pi; `plugin remove SOURCE --pi NAME` drops that line, or fails when PI_ROAM_REMOVE=fail.
+# prints the sources in $SHIM_STATE/roam-sources ("source plugin" lines; roam-sources-NAME for a Pi other than
+# default) in the real CLI's JSON shape, for a running Pi: a git: source is keyed without its @ref, which only
+# the label has. `plugin remove SOURCE --pi NAME` drops that line, or fails when PI_ROAM_REMOVE=fail.
+# `plugin install SOURCE --yes --pi NAME` adds a line. Like the real CLI (1.12) it exits 0 and changes nothing
+# for a repository that is listed at any ref, and it refuses a source whose plugin a folder in the plugins folder
+# claims, judged by the last `apply` (roam-applied-NAME). PI_ROAM_INSTALL_FAIL names a "NAME" or "NAME@ref" whose
+# install fails; PI_ROAM_INSTALL=noisy installs but exits 1, as for an unrelated broken plugin.
 cat > "$SHIMS/fake-pi-roam" <<'SHIM'
 #!/bin/bash
 echo "pi-roam $*" >> "$SHIM_LOG"
@@ -149,32 +157,59 @@ case "$1" in
         echo "not running"
         exit 1
         ;;
-    apply) [[ "$2" == --pi && -n "$3" ]] && exit 0 ;;
+    apply)
+        [[ "$2" == --pi && -n "$3" ]] || exit 97
+        ls "$PI_ROAM_PLUGINS_DIR" > "$SHIM_STATE/roam-applied-$3" 2>/dev/null
+        exit 0
+        ;;
     plugin)
-        [[ "$2" == sources || "$2" == remove ]] || exit 97
-        if [[ "$2" == sources ]]; then target="$5"; [[ "$3 $4" == "--json --pi" ]] || exit 97
-        else target="$5"; [[ -n "$3" && "$4" == --pi ]] || exit 97
-        fi
+        case "$2" in
+            sources) target="$5"; [[ "$3 $4" == "--json --pi" ]] || exit 97 ;;
+            remove) target="$5"; [[ -n "$3" && "$4" == --pi ]] || exit 97 ;;
+            install) target="$6"; [[ -n "$3" && "$4 $5" == "--yes --pi" ]] || exit 97 ;;
+            *) exit 97 ;;
+        esac
         [[ -n "$target" ]] || exit 97
         state=stopped
         for pi in $pis; do [[ "${pi%%:*}" == "$target" ]] && state="${pi#*:}"; done
         [[ "$state" == running ]] || { echo "pi-roam: not running" >&2; exit 1; }
-        touch "$SHIM_STATE/roam-sources"
+        file="$SHIM_STATE/roam-sources"
+        [[ "$target" == default ]] || file="$file-$target"
+        touch "$file"
+        key_of() { case "$1" in git:*@*) echo "${1%@*}" ;; *) echo "$1" ;; esac; }
         if [[ "$2" == sources ]]; then
             printf '{"v":1,"sources":['
             sep=""
             while read -r source plugin; do
                 [[ -n "$source" ]] || continue
                 printf '%s{"source":"%s","label":"%s","listing":{"layer":"app","file":null,"shadows":[]},"pinned":false,"running":{"kind":"dir","path":"%s"},"wanted":null,"plugins":["%s"],"boundary":[],"state":{"kind":"ready"},"update":null}' \
-                    "$sep" "$source" "${source#dir:}" "${source#dir:}" "$plugin"
+                    "$sep" "$(key_of "$source")" "${source#dir:}" "${source#dir:}" "$plugin"
                 sep=","
-            done < "$SHIM_STATE/roam-sources"
+            done < "$file"
             printf ']}\n'
             exit 0
         fi
+        if [[ "$2" == install ]]; then
+            while read -r source plugin; do
+                [[ "$(key_of "$source")" == "$(key_of "$3")" ]] && { echo "$(key_of "$3") is a plugin source already"; exit 0; }
+            done < "$file"
+            case "${PI_ROAM_INSTALL_FAIL:-}" in
+                "$target"|"$target@${3##*@}") echo "failed: simulated install failure" >&2; exit 1 ;;
+            esac
+            if grep -qx mistral-vibe-roam "$SHIM_STATE/roam-applied-$target" 2>/dev/null; then
+                echo "refused: $3: plugin.json: \"local.mistralvibe\" is also claimed by $PI_ROAM_PLUGINS_DIR/mistral-vibe-roam/roam: remove or rename one of them" >&2
+                exit 1
+            fi
+            echo "$3 local.mistralvibe" >> "$file"
+            echo "installed $3"
+            [[ "${PI_ROAM_INSTALL:-ok}" != noisy ]] || { echo "server  local.other  failed"; exit 1; }
+            exit 0
+        fi
         [[ "${PI_ROAM_REMOVE:-ok}" != fail ]] || { echo "pi-roam: simulated remove failure" >&2; exit 1; }
-        awk -v s="$3" '$1 != s' "$SHIM_STATE/roam-sources" > "$SHIM_STATE/roam-sources.tmp"
-        mv "$SHIM_STATE/roam-sources.tmp" "$SHIM_STATE/roam-sources"
+        while read -r source plugin; do
+            [[ "$source" == "$3" || "$(key_of "$source")" == "$3" ]] || echo "$source $plugin"
+        done < "$file" > "$file.tmp"
+        mv "$file.tmp" "$file"
         exit 0
         ;;
 esac
@@ -436,10 +471,13 @@ expect_pi_removes 0 "pi-vibe-acp stays while mistral-vibe is neither installed n
 run_setup "mistral-vibe dry run exits 0" 0 install mistral-vibe --dry-run
 expect_row pi-vibe-acp "would remove" "the dry run says it would remove pi-vibe-acp"
 expect_pi_removes 0 "the dry run removes nothing"
-[[ ! -e "$PI_DIR/extensions/mistral-vibe" ]] || { echo "FAIL: the dry run installed mistral-vibe" >&2; exit 1; }
+VIBE_SOURCE="git:github.com/Mohammed-Ashour/pi-mistral-vibe@v0.1.0"
+if grep -Fxq "$VIBE_SOURCE" "$STATE/pi-packages"; then echo "FAIL: the dry run installed mistral-vibe" >&2; exit 1; fi
 # Installed in this run, but the removal fails: a warning, not a failed run.
 PI_REMOVE_MODE=fail run_setup "mistral-vibe with a failing pi remove exits 0" 0 install mistral-vibe
 expect_row mistral-vibe "installed" "mistral-vibe installs"
+expect_log "pi install $VIBE_SOURCE" "mistral-vibe installs from its pinned git source"
+[[ ! -e "$PI_DIR/extensions/mistral-vibe" ]] || { echo "FAIL: mistral-vibe was copied into the extensions folder" >&2; exit 1; }
 expect_text "pi remove $OLD_GIT failed" "a failed pi remove is a warning"
 expect_file "$STATE/pi-packages" "$OLD_GIT" "the old package is still listed after a failed removal"
 # Installed, but not in this run's plan: an old package the user put back stays.
@@ -448,7 +486,7 @@ expect_row latest-model "up to date" "everything else is up to date"
 expect_pi_removes 2 "pi-vibe-acp stays while mistral-vibe is installed but not in the plan"
 # Planned again and up to date (the re-run case): both sources are removed.
 run_setup "re-run with mistral-vibe installed exits 0" 0 install latest-model mistral-vibe
-expect_row mistral-vibe "up to date" "mistral-vibe is up to date"
+expect_row mistral-vibe "already set up" "mistral-vibe is already set up"
 expect_row pi-vibe-acp "removed" "pi-vibe-acp is removed when the plan has an installed mistral-vibe"
 expect_log "pi remove $OLD_GIT" "the git: source with its ref is removed"
 expect_log "pi remove $OLD_NPM" "the npm: source with its version is removed"
@@ -456,12 +494,66 @@ expect_text "Next: run /reload in pi" "a removal asks for /reload"
 expect_file "$STATE/pi-packages" "npm:pi-web-access@0.48.0" "other pi packages stay"
 if grep -q "pi-vibe-acp" "$STATE/pi-packages"; then echo "FAIL: pi-vibe-acp is still listed" >&2; exit 1; fi
 # Installed in this run: removed in the same run.
-rm -rf "$PI_DIR/extensions/mistral-vibe"
+forget_line() { grep -Fxv -- "$1" "$2" > "$2.tmp" || true; mv "$2.tmp" "$2"; }
+forget_line "$VIBE_SOURCE" "$STATE/pi-packages"
 echo "git:github.com/huaxel/pi-vibe-acp" >> "$STATE/pi-packages"
 run_setup "mistral-vibe install with pi-vibe-acp present exits 0" 0 install mistral-vibe
 expect_row mistral-vibe "installed" "mistral-vibe installs again"
 expect_row pi-vibe-acp "removed" "pi-vibe-acp is removed in the run that installs mistral-vibe"
 expect_pi_removes 5 "pi remove ran once per old source and attempt"
+
+# 6e. The folder that earlier versions of this repository copied (RETIRED_COPIES) goes once the package is in.
+# old_copy DIR NAME: such a copy, with the state line its install recorded.
+old_copy() {
+    rm -rf "${1:?}/$2"
+    mkdir -p "$1/$2/core"
+    printf 'old copy\n' > "$1/$2/index.ts"
+    printf 'old engine\n' > "$1/$2/core/index.ts"
+    if [[ -f "$1/.fresh-start-state" ]]; then
+        awk -F '\t' -v key="$2" '$1 != key' "$1/.fresh-start-state" > "$1/.state.tmp"
+        mv "$1/.state.tmp" "$1/.fresh-start-state"
+    fi
+    printf '%s\t%s\n' "$2" "$(cd "$ROOT" && /bin/bash -c 'source lib/pi-items.sh; hash_item "$1"' _ "$1/$2")" >> "$1/.fresh-start-state"
+}
+expect_copy() { [[ -f "$1/index.ts" ]] || { echo "FAIL: $2: $1 is gone" >&2; cat "$OUT" >&2; exit 1; }; echo "ok: $2"; }
+expect_no_copy() {
+    [[ ! -e "$1/$2" ]] || { echo "FAIL: $3: $1/$2 is still there" >&2; cat "$OUT" >&2; exit 1; }
+    if grep -q "^$2	" "$1/.fresh-start-state"; then echo "FAIL: $3: the state line is still there" >&2; exit 1; fi
+    echo "ok: $3"
+}
+OLD_EXT="$PI_DIR/extensions"
+old_copy "$OLD_EXT" mistral-vibe
+forget_line "$VIBE_SOURCE" "$STATE/pi-packages"
+PI_INSTALL_MODE=fail run_setup "mistral-vibe with a failing pi install exits 1" 1 install mistral-vibe
+expect_copy "$OLD_EXT/mistral-vibe" "a failed pi install keeps the old copy"
+run_setup "mistral-vibe over an old copy exits 0" 0 install mistral-vibe
+expect_row mistral-vibe "removed" "the old copy's removal has a row"
+expect_no_copy "$OLD_EXT" mistral-vibe "the old copy and its state line are removed after the install"
+grep -q '^latest-model	' "$OLD_EXT/.fresh-start-state" || { echo "FAIL: another item's state line went too" >&2; exit 1; }
+expect_text "Next: run /reload in pi" "the migration asks for /reload"
+# The package was installed by hand next to the old copy: the copy still goes.
+old_copy "$OLD_EXT" mistral-vibe
+run_setup "installed mistral-vibe next to an old copy exits 0" 0 install mistral-vibe
+expect_row mistral-vibe "already set up" "the package is already set up"
+expect_no_copy "$OLD_EXT" mistral-vibe "the old copy next to an installed package is removed"
+# An edited copy, or one without a state line, is kept, and the package that would clash with it is not installed.
+old_copy "$OLD_EXT" mistral-vibe
+echo 'my edit' >> "$OLD_EXT/mistral-vibe/index.ts"
+run_setup "installed mistral-vibe next to an edited copy exits 0" 0 install mistral-vibe
+expect_text "has local changes, so it was kept" "an edited copy next to the package gets a warning"
+expect_copy "$OLD_EXT/mistral-vibe" "an edited copy next to the package is kept"
+forget_line "$VIBE_SOURCE" "$STATE/pi-packages"
+installs_before="$(grep -c '^pi install ' "$LOG")"
+run_setup "mistral-vibe over an edited copy exits 0" 0 install mistral-vibe
+expect_row mistral-vibe "local changes, kept" "an edited copy is kept without --force"
+expect_copy "$OLD_EXT/mistral-vibe" "the edited copy is still there"
+[[ "$(grep -c '^pi install ' "$LOG")" == "$installs_before" ]] || { echo "FAIL: the package was installed next to an edited copy" >&2; exit 1; }
+echo "ok: the package is not installed next to an edited copy"
+run_setup "list with an edited copy exits 0" 0 list pi-extensions
+expect_row mistral-vibe "local changes" "list shows the edited copy"
+run_setup "mistral-vibe over an edited copy with --force exits 0" 0 install mistral-vibe --force
+expect_row mistral-vibe "installed" "--force installs the package"
+expect_no_copy "$OLD_EXT" mistral-vibe "--force removes the edited copy"
 
 # 7a. Junk in the repository is never copied. The sandbox repository's fixture extension gets junk first.
 SETUP="$REPO/setup"
@@ -661,20 +753,29 @@ echo "ok: no plugin sources are read without a replacement"
 run_setup "mistral-vibe-roam dry run exits 0" 0 install mistral-vibe-roam --dry-run
 expect_row mistral-vibe-models "would remove" "the dry run says it would remove mistral-vibe-models"
 expect_roam_removes 0 "the Roam dry run removes nothing"
-[[ ! -e "$ROAM_DIR/mistral-vibe-roam" ]] || { echo "FAIL: the dry run installed mistral-vibe-roam" >&2; exit 1; }
-# Installed in this run while Pi Roam is stopped: a hint, and the source stays for the next run.
+if grep -q '^pi-roam plugin install' "$LOG"; then echo "FAIL: the dry run installed mistral-vibe-roam" >&2; exit 1; fi
+# Pi Roam is stopped: only a running Pi installs a source, so the item is skipped and the old source stays.
 PI_ROAM_PIS="default:stopped" run_setup "mistral-vibe-roam with Pi Roam stopped exits 0" 0 install mistral-vibe-roam
-expect_row mistral-vibe-roam "installed" "mistral-vibe-roam installs"
-expect_text "checked there the next time ./setup installs or updates its replacement" "a stopped Pi Roam gets a hint"
+expect_row mistral-vibe-roam "skipped" "mistral-vibe-roam is skipped while Pi Roam is stopped"
+expect_text "Pi Roam is not running: default (stopped); start it; then run: ./setup install mistral-vibe-roam" "a stopped Pi Roam gets a hint"
 expect_roam_removes 0 "nothing is removed while Pi Roam is stopped"
-# The removal fails: a warning, not a failed run.
+PI_ROAM_BIN="" run_setup "mistral-vibe-roam without Pi Roam exits 0" 0 install mistral-vibe-roam
+expect_row mistral-vibe-roam "skipped" "mistral-vibe-roam is skipped without Pi Roam"
+expect_text "Pi Roam is not installed" "a missing Pi Roam is named"
+if grep -q '^pi-roam plugin install' "$LOG"; then echo "FAIL: plugin install ran without a running Pi" >&2; exit 1; fi
+echo "ok: no plugin install without a running Pi"
+# Installed in this run, but the old source's removal fails: a warning, not a failed run.
 PI_ROAM_REMOVE=fail run_setup "mistral-vibe-roam with a failing plugin remove exits 0" 0 install mistral-vibe-roam
+expect_row mistral-vibe-roam "installed" "mistral-vibe-roam installs"
+expect_log "pi-roam plugin install $VIBE_SOURCE --yes --pi default" "mistral-vibe-roam installs from its pinned git source"
+expect_text "aborts runs in progress" "the run says that Pi Roam reloads"
+[[ ! -e "$ROAM_DIR/mistral-vibe-roam" ]] || { echo "FAIL: mistral-vibe-roam was copied into the plugins folder" >&2; exit 1; }
 expect_text "pi-roam plugin remove dir:$OLD_ROAM --pi default failed" "a failed plugin remove is a warning"
 grep -Fq "mistral-vibe-models" "$STATE/roam-sources" || { echo "FAIL: the source went although its removal failed" >&2; exit 1; }
 # Already installed and nothing else changes: removed from the running Pi; the folder stays with a hint.
 applies_before="$(pi_roam_apply_count)"
 PI_ROAM_PIS="default:running old:stopped" run_setup "re-run with mistral-vibe-roam installed exits 0" 0 install mistral-vibe-roam
-expect_row mistral-vibe-roam "up to date" "mistral-vibe-roam is up to date"
+expect_row mistral-vibe-roam "already set up" "mistral-vibe-roam is already set up"
 expect_row mistral-vibe-models "removed" "mistral-vibe-models is removed next to an installed mistral-vibe-roam"
 expect_log "pi-roam plugin remove dir:$OLD_ROAM --pi default" "the source is removed by its listed name"
 expect_text "Its folder is still on disk: ~/.local/share/pi-roam-sources/mistral-vibe-models" "the folder hint names the path"
@@ -684,7 +785,7 @@ echo "ok: the old source folder stays on disk"
 expect_file "$STATE/roam-sources" "dir:/elsewhere/rex-theme local.rex-theme" "other plugin sources stay"
 expect_applies "$applies_before" "a removal needs no pi-roam apply"
 # Installed in this run: removed in the same run. This source is matched by its plugin name alone.
-rm -rf "$ROAM_DIR/mistral-vibe-roam"
+forget_line "$VIBE_SOURCE local.mistralvibe" "$STATE/roam-sources"
 echo "dir:/elsewhere/renamed-vibe local.mistral-vibe-models" >> "$STATE/roam-sources"
 run_setup "mistral-vibe-roam install with the old source present exits 0" 0 install mistral-vibe-roam
 expect_row mistral-vibe-roam "installed" "mistral-vibe-roam installs again"
@@ -696,6 +797,82 @@ run_setup "mistral-vibe-roam with a shared old source exits 0" 0 install mistral
 expect_text "provides local.mistral-vibe-models next to other plugins" "a shared source gets a warning"
 expect_roam_removes 3 "a shared source is not removed"
 expect_file "$STATE/roam-sources" 'dir:/elsewhere/bundle local.mistral-vibe-models","local.bundle-other' "the shared source stays"
+
+# 7d3. The Mistral Vibe plugin source: its pin, several Pis, and the folder earlier versions copied.
+VIBE_LINE="$VIBE_SOURCE local.mistralvibe"
+VIBE_KEY="${VIBE_SOURCE%@*}"
+echo "dir:/elsewhere/rex-theme local.rex-theme" > "$STATE/roam-sources"
+expect_no_source() {
+    if grep -Fq "$VIBE_KEY@" "$1"; then echo "FAIL: $2: the source is listed" >&2; cat "$OUT" >&2; exit 1; fi
+    echo "ok: $2"
+}
+# Another ref is an update: the source is removed and installed again, because Pi Roam does not move a pin.
+echo "$VIBE_KEY@v0.0.9 local.mistralvibe" >> "$STATE/roam-sources"
+run_setup "list with another ref exits 0" 0 list pi-roam-plugins
+expect_row mistral-vibe-roam "update available" "another ref is an available update"
+PI_ROAM_INSTALL_FAIL="default@v0.1.0" run_setup "a failing Roam source update exits 1" 1 update mistral-vibe-roam
+expect_text "simulated install failure" "the failure shows pi-roam's output"
+expect_file "$STATE/roam-sources" "$VIBE_KEY@v0.0.9 local.mistralvibe" "a failed update puts the old ref back"
+run_setup "Roam source update exits 0" 0 update
+expect_row mistral-vibe-roam "updated" "update moves the pin"
+expect_file "$STATE/roam-sources" "$VIBE_LINE" "the source is listed at the pin"
+run_setup "list at the pin exits 0" 0 list pi-roam-plugins
+expect_row mistral-vibe-roam "✓" "the pinned source is installed"
+# A second running Pi without the source gets it; the first one is left alone, and a stopped one is named.
+installs_before="$(grep -c '^pi-roam plugin install' "$LOG")"
+PI_ROAM_PIS="default:running work:running old:stopped" PI_ROAM_INSTALL=noisy \
+    run_setup "Roam source on a second Pi exits 0" 0 install mistral-vibe-roam
+expect_file "$STATE/roam-sources-work" "$VIBE_LINE" "the second running Pi has the source"
+[[ "$(grep -c '^pi-roam plugin install' "$LOG")" == $((installs_before + 1)) ]] || { echo "FAIL: the source was installed again on the first Pi" >&2; exit 1; }
+expect_text "Not installed on: old (stopped)" "a stopped Pi is named"
+expect_text "pi-roam reported problems" "an unrelated plugin failure is a warning, not a failed item"
+# An old copy claims the plugin's name until Pi Roam has applied its removal, so it is moved away and applied first.
+roam_copy_setup() {
+    old_copy "$ROAM_DIR" mistral-vibe-roam
+    echo "dir:/elsewhere/rex-theme local.rex-theme" > "$STATE/roam-sources"
+    rm -f "$STATE/roam-sources-work"
+    ls "$ROAM_DIR" > "$STATE/roam-applied-default"
+    /bin/cp "$STATE/roam-applied-default" "$STATE/roam-applied-work"
+}
+expect_staging_empty() {
+    [[ -z "$(ls -A "$(dirname "$ROAM_DIR")/.staging" 2>/dev/null)" ]] || { echo "FAIL: $1: the staging folder is not empty" >&2; exit 1; }
+    echo "ok: $1"
+}
+roam_copy_setup
+PI_ROAM_PIS="default:stopped" run_setup "Roam source over an old copy, stopped, exits 0" 0 install mistral-vibe-roam
+expect_copy "$ROAM_DIR/mistral-vibe-roam" "a stopped Pi Roam keeps the old copy"
+PI_ROAM_PIS="default:running work:running" PI_ROAM_INSTALL_FAIL=work \
+    run_setup "Roam source over an old copy, one Pi failing, exits 1" 1 install mistral-vibe-roam
+expect_row mistral-vibe-roam "plugin install failed" "the failed install is reported"
+expect_copy "$ROAM_DIR/mistral-vibe-roam" "a failed install puts the old copy back"
+grep -q '^mistral-vibe-roam	' "$ROAM_DIR/.fresh-start-state" || { echo "FAIL: the old copy lost its state line" >&2; exit 1; }
+expect_no_source "$STATE/roam-sources" "a failed install takes the source off the Pi that had it"
+grep -qx mistral-vibe-roam "$STATE/roam-applied-default" || { echo "FAIL: the old copy was not applied again" >&2; exit 1; }
+expect_staging_empty "a failed install leaves nothing staged"
+PI_ROAM_PIS="default:running work:running" run_setup "Roam source over an old copy exits 0" 0 install mistral-vibe-roam
+expect_row mistral-vibe-roam "installed" "the source replaces the old copy"
+expect_no_copy "$ROAM_DIR" mistral-vibe-roam "the old Roam copy and its state line are removed"
+expect_file "$STATE/roam-sources" "$VIBE_LINE" "the default Pi has the source"
+expect_file "$STATE/roam-sources-work" "$VIBE_LINE" "the second Pi has the source"
+expect_staging_empty "a finished install leaves nothing staged"
+# The source is there already and so is an old copy: the copy goes, and Pi Roam applies that.
+old_copy "$ROAM_DIR" mistral-vibe-roam
+applies_before="$(pi_roam_apply_count)"
+run_setup "installed Roam source next to an old copy exits 0" 0 install mistral-vibe-roam
+expect_no_copy "$ROAM_DIR" mistral-vibe-roam "an old copy next to the installed source is removed"
+expect_applies $((applies_before + 1)) "removing the old copy is applied"
+# An edited copy stays without --force, and Pi Roam is not touched.
+roam_copy_setup
+echo 'my edit' >> "$ROAM_DIR/mistral-vibe-roam/index.ts"
+applies_before="$(pi_roam_apply_count)"
+run_setup "Roam source over an edited copy exits 0" 0 install mistral-vibe-roam
+expect_row mistral-vibe-roam "local changes, kept" "an edited Roam copy is kept without --force"
+expect_copy "$ROAM_DIR/mistral-vibe-roam" "the edited Roam copy is still there"
+expect_no_source "$STATE/roam-sources" "the source is not installed next to an edited copy"
+expect_applies "$applies_before" "a kept copy needs no apply"
+run_setup "Roam source over an edited copy with --force exits 0" 0 install mistral-vibe-roam --force
+expect_no_copy "$ROAM_DIR" mistral-vibe-roam "--force removes the edited Roam copy"
+expect_file "$STATE/roam-sources" "$VIBE_LINE" "--force installs the source"
 unset PI_ROAM_BIN
 
 # 7e. An install made before the junk rule: its state line hashes the checkout's junk too, and the junk
@@ -749,7 +926,7 @@ echo "ok: the update left the junk out"
 SETUP="$ROOT/setup"
 
 # 7. Nothing was run that can change the machine outside the temporary folders.
-unexpected="$(grep -vE '^(curl |git clone |pi (list|install |--version$)|npm prefix -g$|gh auth status|cp |npm install -g |npm (ci|install) --omit=dev |pi remove |pi-roam (status|list --json|apply --pi [a-z]+|plugin sources --json --pi [a-z]+|plugin remove [^ ]+ --pi [a-z]+)$|pi-roam-app pi-roam.js$)' "$LOG" || true)"
+unexpected="$(grep -vE '^(curl |git clone |pi (list|install |--version$)|npm prefix -g$|gh auth status|cp |npm install -g |npm (ci|install) --omit=dev |pi remove |pi-roam (status|list --json|apply --pi [a-z]+|plugin sources --json --pi [a-z]+|plugin remove [^ ]+ --pi [a-z]+|plugin install [^ ]+ --yes --pi [a-z]+)$|pi-roam-app pi-roam.js$)' "$LOG" || true)"
 [[ -z "$unexpected" ]] || { echo "FAIL: unexpected commands ran:" >&2; echo "$unexpected" >&2; exit 1; }
 echo "ok: only the expected shims were called"
 

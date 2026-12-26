@@ -4,6 +4,7 @@
 #                    kind_<kind>_install (dashes become underscores)
 #           copy:    a repository file or folder copied into target, hashed, local edits kept (lib/pi-items.sh)
 #           package: a pi package installed with `pi install <source>` (lib/pi-items.sh)
+#           source:  a Pi Roam plugin source installed with `pi-roam plugin install <source>` (lib/pi-items.sh)
 #   target  copy: the function that prints the folder the item is copied into
 #   name    copy: the installed name, "source" (the source path's last part) or "name" (the catalog name)
 #   flags   copy, space-separated: "pi-dir" when the copy needs the pi agent folder (or pi to create it);
@@ -19,3 +20,4 @@ pi-prompt	copy	pi_prompts_dir	source	pi-dir	pi
 pi-skill	copy	skills_dir	source	-	pi
 pi-package	package	-	-	-	pi
 pi-roam-plugin	copy	roam_plugins_dir	name	private	roam
+pi-roam-source	source	-	-	-	roam

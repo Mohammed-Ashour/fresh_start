@@ -16,7 +16,7 @@ C_PROBE=()
 C_SOURCE=()
 C_REQUIRES=()
 C_DESC=()
-# C_FAMILY[i] is the family of item i's kind: machine | copy | package.
+# C_FAMILY[i] is the family of item i's kind: machine | copy | package | source.
 C_FAMILY=()
 SEL=()
 # lib/kinds.tsv, one entry per kind.
@@ -128,7 +128,7 @@ catalog_members() {
     done
 }
 
-# catalog_is_pi INDEX: 0 for a pi item (copy and package families), which update and the pi migrations cover.
+# catalog_is_pi INDEX: 0 for a pi item (every family but machine), which update and the pi migrations cover.
 catalog_is_pi() {
     [[ "${C_FAMILY[$1]}" != machine ]]
 }
