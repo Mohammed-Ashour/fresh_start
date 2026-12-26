@@ -106,7 +106,7 @@ export interface TurnRequest {
   mode?: string;
   tools: readonly BridgeTool[];
   systemPrompt: string;
-  /** The host composed `systemPrompt` from every system message (Pi's getCurrentSystemPrompt), so a rebuild needs none of them again. */
+  /** The host composed `systemPrompt` from every system message (Pi's getCurrentSystemPrompt), so a rebuild needs none of them again. Missing means not composed. */
   systemPromptComposed?: boolean;
   signal?: AbortSignal;
   /** A one-off call (a summary): its process is released as soon as the call ends. */
