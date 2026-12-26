@@ -13,11 +13,11 @@ Applied Anthropic's official `frontend-design` skill, read from https://github.c
 
 ## Critique and revised plan
 
-The warm background and green accent were comfortable but generic. The report header consumed too much space before the first finding, and stacked borders made code excerpts feel boxed in. Keep the three-column comparison because the user explicitly requested it. Make this a code-reading workspace, not a landing page or a card dashboard.
+Keep the report header short, so the first finding is visible without scrolling, and avoid stacked borders around code excerpts. Keep the three-column comparison. Make this a code-reading workspace, not a landing page or a card dashboard.
 
-- Palette: canvas #edf1f6, reading surface #ffffff, code surface #f6f8fc, ink #253249, secondary text #54647a, action blue #365e96. Severity colors remain distinct semantic annotations, not decoration.
+- Palette: use the bundled themes under [Selectable palettes](#selectable-palettes); Warm paper is the default. Severity colors remain distinct semantic annotations, not decoration.
 - Type: Avenir Next when locally available, then Segoe UI and sans-serif. Use a restrained 28px title, 15px explanatory text, and 13px code. No remote fonts. Keep prose lines under 80 characters.
-- Layout: left aligned, compact metadata paired by label and value, low-emphasis limitations, source/comment/recommendation row beneath. Give source headers a soft blue-gray fill, not a shadow. Code takes roughly 43 percent of the row. On mobile, stack each finding in reading order.
+- Layout: left aligned, compact metadata paired by label and value, low-emphasis limitations, source/comment/recommendation row beneath. Give source headers a soft fill from the theme's surface colors, not a shadow. Code takes roughly 43 percent of the row. On mobile, stack each finding in reading order.
 
 ```text
 Title
@@ -43,7 +43,7 @@ Source in file context     Comment              Recommendation
 - Are explanatory text and diagrams comfortably spaced, with no cramped labels?
 - Are the same relationships clear on mobile?
 
-## Current theme, user revision
+## Warm paper theme
 
 The user rejected the white-and-blue result. This preference overrides the earlier cool palette above.
 
@@ -53,10 +53,10 @@ Severity uses burgundy for critical, brick for high, ochre for medium, olive for
 
 ## Selectable palettes
 
-The user requested established comfortable themes rather than repeated one-off color edits. The report now bundles Catppuccin Latte, Frappé, Macchiato, and Mocha from https://catppuccin.com/palette/ and https://github.com/catppuccin/palette/blob/main/palette.json. Everforest light and dark use the official medium palettes at https://github.com/sainnhe/everforest/blob/master/palette.md. Original Warm paper remains available. Use a single native selector near the report title rather than a theme dashboard or separate reports.
+Offer established themes instead of one-off colors. The report bundles Catppuccin Latte, Frappé, Macchiato, and Mocha from https://catppuccin.com/palette/ and https://github.com/catppuccin/palette/blob/main/palette.json. Everforest light and dark use the official medium palettes at https://github.com/sainnhe/everforest/blob/master/palette.md. Warm paper is the default. Use a single native selector near the report title rather than a theme dashboard or separate reports.
 
-These are palette adaptations for review reading, not claims that a color scheme prevents eye strain. Base surfaces use source palette values; semantic text colors may be contrast-adjusted, and highlight tints are derived. Use green accents on dark themes, no dominant bright blue chrome. Keep print light. The user's chosen theme takes precedence over previous fixed-theme instructions.
+These are palette adaptations for review reading, not claims that a color scheme prevents eye strain. Base surfaces use source palette values; semantic text colors may be contrast-adjusted, and highlight tints are derived. Use green accents on dark themes, no dominant bright blue chrome. Keep print light. A theme the user picks wins over the default.
 
-## Colored graphs and PR health, latest revision
+## Colored graphs and PR health
 
-Diagram step boxes now cycle through the reading theme's five severity colors, with label text switched between white and near-black per theme by computed contrast. Arrows stay muted. The health section under the report header shows a stacked severity bar, swatch legend, and count statistics, all computed from supplied findings. Keep the bar flat and quiet: no gradients, shadows, or percentage decorations. The section must read as a summary of the review, never as a quality score.
+Diagram step boxes cycle through the reading theme's five severity colors, with label text switched between white and near-black per theme by computed contrast. Arrows stay muted. The health section under the report header shows a stacked severity bar, swatch legend, and count statistics, all computed from supplied findings. Keep the bar flat and quiet: no gradients, shadows, or percentage decorations. The section must read as a summary of the review, never as a quality score.
