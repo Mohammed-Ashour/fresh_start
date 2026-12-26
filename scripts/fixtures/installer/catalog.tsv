@@ -1,0 +1,9 @@
+# Fixture catalog for scripts/check-installer-real-run.sh and check-installer-dry-run.sh. The checks copy
+# ./setup and lib/ into a temporary repository, put this file at lib/catalog.tsv, and copy scripts/fixtures
+# along, so the source paths below resolve there. Nothing here is installed by the real catalog.
+# name	category	kind	probe	source	requires	description
+fixture-ext	pi-extensions	pi-extension	-	scripts/fixtures/installer/fixture-ext	-	Fixture extension with npm dependencies
+fixture-git-pkg	pi-extensions	pi-package	-	git:github.com/example/pi-fixture@v1.0.0	-	Fixture pi package from a pinned git ref
+roam-fixture	pi-roam-plugins	pi-roam-plugin	-	scripts/fixtures/installer/roam-fixture	-	Fixture Pi Roam plugin
+fixture-skill	pi-skills	pi-skill	-	scripts/fixtures/installer/fixture-skill	-	-
+roam-deps	pi-roam-plugins	pi-roam-plugin	-	scripts/fixtures/installer/roam-deps	-	Fixture Pi Roam plugin with npm dependencies

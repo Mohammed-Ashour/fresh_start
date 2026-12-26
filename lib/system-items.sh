@@ -82,41 +82,82 @@ brew_refresh_once() {
     brew update || ui_warn "brew update failed; continuing with the installed metadata"
 }
 
+# formula_present COMMAND: 0 when COMMAND is on PATH outside the macOS system folders. /usr/bin/git (a
+# Command Line Tools stub that opens an install dialog) and /bin/zsh ship with macOS, so they do not
+# count as the formula being installed.
+formula_present() {
+    local path
+    while IFS= read -r path; do
+        case "$path" in
+            /usr/bin/*|/bin/*|/usr/sbin/*|/sbin/*) ;;
+            *) return 0 ;;
+        esac
+    done < <(type -ap "$1" 2>/dev/null)
+    return 1
+}
+
 cask_present() {
     local probe="${C_PROBE[$1]}"
     [[ -n "$probe" && -e "$probe" ]] && return 0
     command -v brew >/dev/null 2>&1 && brew list --cask "${C_SOURCE[$1]}" >/dev/null 2>&1
 }
 
-# system_installed INDEX: 0 when the item is already set up.
+# system_installed INDEX: 0 when the item is already set up. Each machine kind in lib/kinds.tsv has a
+# kind_<kind>_installed INDEX and a kind_<kind>_install INDEX function (dashes become underscores).
 system_installed() {
-    local i=$1 name="${C_NAME[$1]}"
-    case "${C_KIND[i]}" in
-        formula) command -v "${C_PROBE[i]}" >/dev/null 2>&1 ;;
-        cask) cask_present "$i" ;;
-        config) [[ -f "$(expand_home "${C_PROBE[i]}")" ]] ;;
-        special-function) "special_${name//-/_}_installed" "$i" ;;
-        *) return 1 ;;
-    esac
+    local kind="${C_KIND[$1]}"
+    "kind_${kind//-/_}_installed" "$1"
+}
+
+# system_outdated INDEX: 0 when an installed item is not at its pinned version. A kind may define
+# kind_<kind>_outdated; without one, installed means up to date.
+system_outdated() {
+    local kind="${C_KIND[$1]}"
+    declare -F "kind_${kind//-/_}_outdated" >/dev/null || return 1
+    "kind_${kind//-/_}_outdated" "$1"
 }
 
 # system_install INDEX: performs the install. Returns non-zero on failure.
 system_install() {
-    local i=$1 name="${C_NAME[$1]}"
-    case "${C_KIND[i]}" in
-        formula)
-            ensure_brew || return 1
-            brew_refresh_once
-            run_cmd brew install "${C_SOURCE[i]}"
-            ;;
-        cask)
-            ensure_brew || return 1
-            brew_refresh_once
-            run_cmd brew install --cask "${C_SOURCE[i]}"
-            ;;
-        config) copy_config "$i" ;;
-        special-function) "special_${name//-/_}_install" "$i" ;;
-    esac
+    local kind="${C_KIND[$1]}"
+    "kind_${kind//-/_}_install" "$1"
+}
+
+# A probe that is a path (such as /bin/zsh, which macOS ships and the login shell uses) only has to exist.
+kind_formula_installed() {
+    local probe="${C_PROBE[$1]}"
+    if [[ "$probe" == /* ]]; then [[ -x "$probe" ]]; else formula_present "$probe"; fi
+}
+kind_formula_install() {
+    ensure_brew || return 1
+    brew_refresh_once
+    run_cmd brew install "${C_SOURCE[$1]}"
+}
+
+kind_cask_installed() { cask_present "$1"; }
+kind_cask_install() {
+    ensure_brew || return 1
+    brew_refresh_once
+    run_cmd brew install --cask "${C_SOURCE[$1]}"
+}
+
+kind_config_installed() { [[ -f "$(expand_home "${C_PROBE[$1]}")" ]]; }
+kind_config_install() { copy_config "$1"; }
+
+# A special-function item has its own special_<name>_installed and special_<name>_install functions below.
+kind_special_function_installed() {
+    local name="${C_NAME[$1]}"
+    "special_${name//-/_}_installed" "$1"
+}
+kind_special_function_install() {
+    local name="${C_NAME[$1]}"
+    "special_${name//-/_}_install" "$1"
+}
+# A special item with a pinned version may define special_<name>_outdated.
+kind_special_function_outdated() {
+    local name="${C_NAME[$1]}"
+    declare -F "special_${name//-/_}_outdated" >/dev/null || return 1
+    "special_${name//-/_}_outdated" "$1"
 }
 
 copy_config() {
@@ -239,6 +280,57 @@ special_fzf_install() {
     brew_refresh_once
     run_cmd brew install fzf || return 1
     run_cmd "$(get_homebrew_prefix)/opt/fzf/install" --all --no-bash --no-fish
+}
+
+# The pi CLI is an npm global package. Its pinned spec is the catalog source, such as
+# npm:@earendil-works/pi-coding-agent@1.11.0. npm comes with the node item. The pi used is the first on
+# PATH; when there are several, a warning names it once per run.
+
+pi_version() {
+    pi --version 2>/dev/null | head -n 1
+}
+
+# pi_binaries_warning: warns when several pi commands are on PATH, naming the one ./setup checks. setup
+# calls it once per run, in the main shell (item states run in subshells).
+pi_binaries_warning() {
+    local path all="" first="" others=""
+    while IFS= read -r path; do
+        case " $all " in *" $path "*) continue ;; esac
+        all="$all $path"
+        if [[ -z "$first" ]]; then first="$path"; else others="${others:+$others, }$path"; fi
+    done < <(type -ap pi 2>/dev/null)
+    [[ -n "$others" ]] || return 0
+    ui_warn "Several pi commands are on PATH. ./setup uses the first, $first ($(pi_version)); also found: $others"
+}
+
+special_pi_installed() {
+    command -v pi >/dev/null 2>&1
+}
+
+# Installed, but `pi --version` is not the pinned version. An unreadable version counts as up to date.
+special_pi_outdated() {
+    local version pin="${C_SOURCE[$1]##*@}"
+    version="$(pi_version)"
+    [[ -n "$version" && "$version" != "$pin" ]]
+}
+
+special_pi_install() {
+    local i=$1 package="${C_SOURCE[$1]#npm:}" pin="${C_SOURCE[$1]##*@}" version
+    if [[ "$DRY_RUN" != true ]] && ! command -v npm >/dev/null 2>&1; then
+        ui_warn "npm is missing. Install node first: ./setup install node"
+        return 1
+    fi
+    run_cmd npm install -g --no-audit --no-fund "$package" || return 1
+    [[ "$DRY_RUN" == true ]] && return 0
+    if ! command -v pi >/dev/null 2>&1; then
+        ui_warn "pi is not on PATH after npm install -g; add npm's global bin folder (npm prefix -g) to PATH"
+        return 1
+    fi
+    version="$(pi_version)"
+    if [[ -n "$version" && "$version" != "$pin" ]]; then
+        ui_warn "pi on PATH is still $version ($(command -v pi)); npm installed $pin into $(npm prefix -g 2>/dev/null)/bin, which comes later on PATH"
+        return 1
+    fi
 }
 
 GHOSTTY_KEYBINDS=(

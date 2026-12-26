@@ -1,0 +1,21 @@
+# Item kinds for lib/catalog.tsv. Adding a kind starts here; see ARCHITECTURE.md "Adding a kind".
+# Columns are tab-separated; "-" means empty.
+#   family  machine: installed or missing, handled in lib/system-items.sh by kind_<kind>_installed and
+#                    kind_<kind>_install (dashes become underscores)
+#           copy:    a repository file or folder copied into target, hashed, local edits kept (lib/pi-items.sh)
+#           package: a pi package installed with `pi install <source>` (lib/pi-items.sh)
+#   target  copy: the function that prints the folder the item is copied into
+#   name    copy: the installed name, "source" (the source path's last part) or "name" (the catalog name)
+#   flags   copy, space-separated: "pi-dir" when the copy needs the pi agent folder (or pi to create it);
+#           "private" to create a missing target folder with mode 0700
+#   notify  what a change asks for after the run: "pi" (run /reload in pi) or "roam" (pi-roam apply)
+# kind	family	target	name	flags	notify
+formula	machine	-	-	-	-
+cask	machine	-	-	-	-
+config	machine	-	-	-	-
+special-function	machine	-	-	-	-
+pi-extension	copy	pi_extensions_dir	source	pi-dir	pi
+pi-prompt	copy	pi_prompts_dir	source	pi-dir	pi
+pi-skill	copy	skills_dir	source	-	pi
+pi-package	package	-	-	-	pi
+pi-roam-plugin	copy	roam_plugins_dir	name	private	roam

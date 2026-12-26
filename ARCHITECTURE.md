@@ -10,13 +10,14 @@ This document covers the installer boundaries, the Codex accounts subsystem, and
 
 ## System Overview
 
-`./setup` is the only installer. It resolves names against the catalog in `lib/catalog.tsv`, plans each selected item (already set up, install, update, keep local edits), confirms when interactive, and runs it. `lib/pi-items.sh` copies pi extensions, skills, and prompt templates into their folders and records a hash per item in each folder's `.fresh-start-state` so local edits are never overwritten. Pi later loads an extension's `index.ts`. The Codex extension overrides the native `openai-codex` provider while keeping its OAuth flow and model catalog.
+`./setup` is the only installer. It resolves names against the catalog in `lib/catalog.tsv`, plans each selected item (already set up, install, update, keep local edits), confirms when interactive, and runs it. Each item's kind is a row of `lib/kinds.tsv`, which puts it in one of three families: machine items (installed or missing), copied items (hashed, local edits kept), and pi packages. `lib/pi-items.sh` copies pi extensions, skills, prompt templates, and Pi Roam plugins into their folders and records a hash per item in each folder's `.fresh-start-state` so local edits are never overwritten. Pi later loads an extension's `index.ts`. The Codex extension overrides the native `openai-codex` provider while keeping its OAuth flow and model catalog.
 
 ## Architecture Diagram
 
 ```mermaid
 flowchart TD
     Setup[./setup] --> Catalog[lib/catalog.tsv]
+    Catalog --> Kinds[lib/kinds.tsv: kind to family, target, flags]
     Setup --> System[lib/system-items.sh: brew, config, special items]
     Setup --> Pi[lib/pi-items.sh: copy tracking and pi package]
     Pi --> Installed[Installed extension directory]
@@ -38,9 +39,10 @@ flowchart TD
 
 - `setup`: the entry point. Argument parsing, the picker, planning, confirmation, execution, and the summary. Exit status 0, 1 (an item failed), or 2 (usage).
 - `lib/catalog.tsv`: every installable item, one row each (name, category, kind, probe, source, requires, description). Pi extension and prompt descriptions live here; skill descriptions come from `SKILL.md`.
-- `lib/catalog.sh`: loads the catalog, resolves item and category names with requirements, suggests close names for typos.
-- `lib/system-items.sh`: formula, cask, config, and special-function items (Homebrew, Zsh, Oh My Zsh, Powerlevel10k, fzf, Ghostty keybindings) and the shared dry-run helpers.
-- `lib/pi-items.sh`: copy tracking for pi extensions, skills, and prompts (one implementation), the retired-extension and legacy-file migrations (run once per run when the plan has a pi item), and the pinned pi package.
+- `lib/kinds.tsv`: every kind, one row each (kind, family, target, name, flags, notify). See "Adding a kind" below.
+- `lib/catalog.sh`: loads the kinds and the catalog, resolves item and category names with requirements, suggests close names for typos. A machine item that is already installed does not select its requirements.
+- `lib/system-items.sh`: the machine family. `kind_<kind>_installed` and `kind_<kind>_install` per machine kind (formula, cask, config, special-function), the special-function items (Homebrew, Zsh, Oh My Zsh, Powerlevel10k, fzf, Ghostty keybindings, pi), and the shared dry-run helpers.
+- `lib/pi-items.sh`: the copy and package families. Copy tracking for pi extensions, skills, prompts, and Pi Roam plugins (one implementation, with the junk-file rule and the npm dependency step), the retired-extension and legacy-file migrations (run once per run when the plan has an item whose kind notifies `pi`, so not for a Roam-only plan), pinned pi packages, and `roam_apply`. Replaced third-party plugins are list-driven too: `RETIRED_PI_PACKAGES` (replacement, label, sources) and `RETIRED_ROAM_SOURCES` (replacement, folder, plugin). After the plan ran, `retire_pi_packages` (when the plan has a `pi` item) runs `pi remove` for each `pi list` source that matches, with or without an `@ref`, and `retire_roam_sources` (when the plan has a `roam` item) reads `pi-roam plugin sources --json --pi <name>` of each running Pi and runs `pi-roam plugin remove <source> --pi <name>` for a source whose folder ends in the listed folder or that provides the listed plugin. Both act only when the replacement is installed (planned, in a dry run), never delete the source folder, and only warn when a removal fails. A future replacement is one line in either list.
 - `lib/installer-ui.sh`: output rows, confirmations, and the zero-dependency picker: a groups screen (one line per category) and a group screen (its items, paged only when it does not fit), sized with `stty size`. `scripts/check-picker.sh` drives it with scripted keys.
 - `pi-extensions/extensions/codex-accounts/index.ts`: asynchronous Pi extension factory, `/codex` and `/codex-usage`, session lifecycle events.
 - `pi-extensions/extensions/codex-accounts/tests/`: Node test runner fixtures. Network responses and OAuth approval are fake; credentials use temporary directories.
@@ -75,6 +77,32 @@ Active agents share an above-editor progress widget. Peek uses a non-focus-takin
 ### Latest model
 
 `pi-extensions/extensions/latest-model/index.ts` is a single file with no commands, config or footer. On `session_start` (after a no-network registry refresh) and on the first idle `input` after `session_compact`, it looks for an undated model of the selected model's family on the same provider whose inputs cover the current model's. If one is newer, it switches with `pi.setModel`, restores the thinking level Pi resets on that call, and notifies. It never switches while the agent is running and never selects Sonnet 5.5. It keeps a small local copy of the version helpers and does not import mini-agents.
+
+### Item kinds and families
+
+`setup` never branches on a kind. It calls `<family>_state` and `<family>_run` for the item's family (`C_FAMILY`, resolved from `lib/kinds.tsv` when the catalog loads), and plans by family: machine and package items are installed or not, copied items follow their hash state, and `update` covers copied items only.
+
+The copy family works the same for every copy kind. The kind row only says where the copy goes (`target`, a function in `lib/pi-items.sh`), what it is called there (`name`: the source path's last part, or the catalog name), its `flags` (`pi-dir`: needs the pi agent folder or pi; `private`: create a missing target folder with mode 0700), and what a change asks for after the run (`notify`: `pi` prints the `/reload` hint, `roam` runs `roam_apply`). A copy is staged in a hidden `.staging` folder next to the target folder. Junk files (`.DS_Store`, `__pycache__`, `node_modules`, `*.pyc` and similar) are left out of the copy and the hash. npm dependencies are installed in the staged copy when its `package.json` lists any. Then the staged copy replaces the installed one with two renames on the same filesystem. While that runs, an INT or TERM trap (`pi_staging_cleanup`) removes the staged copy and puts the old copy back if the new one is not in place yet.
+
+`pi_state` compares the installed copy with the hash recorded in `.fresh-start-state`. Installs from before the junk rule recorded a hash that included the checkout's junk, so when the recorded hash does not match, `pi_state` also tries that older hash (`HASH_WITH_JUNK=true`). A match counts as unedited, and the next install or update records the new hash.
+
+A machine kind may also define `kind_<kind>_outdated`. An installed item it reports is planned as an update. The special-function kind passes this on to `special_<name>_outdated`; `pi` uses it to compare `pi --version` with its pin.
+
+#### Adding a kind
+
+1. Add a row to `lib/kinds.tsv`.
+2. For a copy kind, add its target function to `lib/pi-items.sh` if none fits. For a machine kind, add `kind_<kind>_installed` and `kind_<kind>_install` to `lib/system-items.sh`. A new family also needs `<family>_state` and `<family>_run` in `setup` and its planning rule in `item_plan`.
+3. Add kind-specific source checks to `scripts/check-repo.mjs` if the kind has any. It reads the kinds from `lib/kinds.tsv` and checks that the functions above exist.
+4. Add catalog rows. A new category also needs a label and summary in `lib/catalog.sh` and a README category row.
+5. Cover it with a fixture in `scripts/fixtures/installer/` and the two installer checks.
+
+### Pi Roam plugins
+
+The `pi-roam-plugin` kind copies a repository folder to `${PI_ROAM_PLUGINS_DIR:-~/.config/pi/plugins}/<catalog name>`, the family plugin folder every Pi on the machine loads. It stages in `~/.config/pi/.staging`, outside the plugin folder. It writes nothing that Pi Roam owns: no `pi.json` sources and no `plugin-sources` links. After the plan, `roam_apply` runs once when a plugin changed. It finds the CLI through `PI_ROAM_BIN`, then `pi-roam` on `PATH`, then the Node runtime and `pi-roam.js` inside the app at `PI_ROAM_APP` (default `/Applications/Pi Roam.app`). It reads `pi-roam list --json` (`{"v":1,"pis":[{"name","state",...}]}`) and runs `pi-roam apply --pi <name>` for each running Pi, because every Pi loads the family folder. A stopped Pi loads the change at its start; other states get a warning. A CLI without `list` falls back to the default Pi's `pi-roam status`, which prints `not running` and exits 1 when it is stopped. A failed apply is a warning, not a failed item, because the copy itself succeeded.
+
+### Mistral Vibe
+
+`pi-extensions/extensions/mistral-vibe/` is one folder with two hosts over one engine. `core/` has no dependencies and no host imports: `acp.ts` (JSON-RPC over stdio to `vibe-acp`), `bridge.ts` (loopback MCP server that parks Vibe's tool calls as host tool calls), `pool.ts` (per-conversation process and session, warm spare, idle reap with `session/resume`, fork, replay as last resort, steering delivery), `transcript.ts` (fingerprints and prompt rendering), `discovery.ts` (model list from Vibe's catalog cache plus a TTL disk cache), `home.ts` (staged temp `VIBE_HOME`, never writing `~/.vibe` except refreshed tokens) and `provider.ts` (host event stream). `index.ts` is the Pi adapter (provider `mistral-vibe`, prewarm on `session_start`/`model_select`/`thinking_level_select`). `roam/` is the Pi Roam plugin `local.mistralvibe`: the server facet serves the catalog, the worker facet loads the provider and prewarms from the session's model settings. Steering and system prompt updates that a host appends after tool results go into the tool result Vibe is waiting for (only one whose MCP request is still open), else into a follow-up prompt in the same turn. Vibe's session logs live in the plugin cache (`<cache>/sessions`), and the Pi adapter stores `{sessionId, count, hash}` of each conversation in a custom session entry (`mistral-vibe.session`), so restarts and `/resume` continue with `session/resume`. Every per-conversation operation (turn, release, model switch) runs on that conversation's queue; a cancelled prompt that does not stop within 3 s gets its process replaced, so prompts never overlap. The catalog installs the folder twice: `mistral-vibe` (a `pi-extension`) copies it to `~/.pi/agent/extensions/mistral-vibe`, where Pi loads only `index.ts` (its `package.json` `pi.extensions`; discovery goes one level deep, so `roam/` and `tests/` are never loaded). `mistral-vibe-roam` (a `pi-roam-plugin`) copies it to `~/.config/pi/plugins/mistral-vibe-roam`. Chord treats each top folder of a plugin root as a repository, and this one's `chord.plugins` names `roam`, so Roam builds only `roam/` and its `../core` imports. Hidden entries such as `.fresh-start-state` and `node_modules` are skipped by Chord's discovery.
 
 ## External Integrations
 
