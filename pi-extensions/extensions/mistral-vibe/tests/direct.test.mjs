@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { call, collect, core, extDir, jiti, makeCore, model, sandbox, system, textOf, tool, user } from "./helpers.mjs";
+import { call, collect, core, extDir, jiti, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
 import { join } from "node:path";
 import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -98,4 +98,23 @@ test("an unknown MISTRAL_VIBE_DIRECT value warns and leaves direct mode off", { 
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /MISTRAL_VIBE_DIRECT="true" is not 1 or 0/);
   assert.equal(box.events("initialize")[0].env.DIRECT, false);
+});
+
+test("after a gate exit, a direct process that was busy is not reused for later turns", { skip }, async (t) => {
+  const box = sandbox(t, { MISTRAL_VIBE_DIRECT: "1" });
+  const vibe = makeCore(t, box, { spare: false, ...fakeInstall() });
+  const m = model();
+  const sys = system("test", [tool("read")]);
+  // Conversation A parks a tool call in its direct process.
+  const a = user("USE_TOOL:read");
+  const parked = await call(vibe, m, [sys, a], { sessionId: "A" });
+  const [c] = toolCalls(parked.message);
+  // Conversation B hits the gate in its own direct process.
+  await collect(vibe.streamSimple(m, { messages: [sys, user("GATE")] }, { sessionId: "B" }));
+  // A continues: its busy direct process is retired and the turn replays in the normal mode.
+  await call(vibe, m, [sys, a, parked.message, result(c, "file body")], { sessionId: "A" });
+  assert.equal(box.events("initialize").at(-1).env.DIRECT, false, "A's turn runs on a new normal-mode process");
+  const last = box.events("prompt").at(-1).text;
+  assert.match(last, /<conversation_so_far>[\s\S]*file body/, "the conversation is replayed there");
+  assert.match(last, /tools\.mcp_pi\.read/, "with the normal-mode tool note");
 });

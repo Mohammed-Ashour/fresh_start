@@ -20,8 +20,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { aliases, DIRECT_GATE_EXIT, directInterpreter, launcher } from "./direct.ts";
-
-const DIRECT_GATE_MESSAGE = "Direct mode stopped this turn before a model request with unexpected tools was sent (nothing from that request ran). The next turn uses the normal mode.";
 import { AcpClosedError, AcpConnection, abortError, type AcpConfigOption, type AcpContent, type AcpPromptResult, type AcpUpdate } from "./acp.ts";
 import {
   Bridge, bridgeToolOf, metaToolName, toolFingerprint, type BridgeResult, type BridgeTool, type McpContent, type Park, type ToolCallInfo,
@@ -32,6 +30,8 @@ import {
   steeringContent, toolNote, type SystemRenderer,
 } from "./transcript.ts";
 import type { Msg, SystemMsg, ToolResultMsg } from "./types.ts";
+
+const DIRECT_GATE_MESSAGE = "Direct mode stopped this turn before a model request with unexpected tools was sent (nothing from that request ran). The next turn uses the normal mode.";
 
 export const DEFAULT_IDLE_MS = 15 * 60 * 1000;
 export const COMPACTION_MESSAGE =
@@ -58,7 +58,7 @@ export type Stage = "starting" | "thinking" | "replying" | "tool" | "blocked" | 
 const PERMISSION_LOOKUP_MS = 1_000;
 
 export interface PoolOptions {
-  /** Python source run in place of the direct-mode launcher (tests). */
+  /** @internal Python source run in place of the direct-mode launcher. Tests only; never read from the environment. */
   directLauncher?: string;
   command?: string;
   args?: readonly string[];
@@ -309,6 +309,11 @@ export class VibePool {
 
   private directFailed = false;
 
+  /** A direct-mode process after the pool switched to the normal mode: never reused, only finished. */
+  private stale(proc: Proc): boolean {
+    return proc.direct && this.directFailed;
+  }
+
   private fallback(reason: string): void {
     if (this.directFailed) return;
     this.directFailed = true;
@@ -387,12 +392,9 @@ export class VibePool {
     const gate = proc.direct && code === DIRECT_GATE_EXIT;
     if (gate) {
       this.fallback("Direct mode stopped a model request whose tools did not match Pi's tools.");
-      for (const other of this.procs) {
-        if (other === proc || !other.direct || other.dead) continue;
-        const busy = [...this.workers.values()].some((w) => w.proc === other && w.prompt && !w.prompt.done);
-        if (!busy) void this.killProc(other);
-      }
-      if (this.warmValue && ("proc" in this.warmValue ? this.warmValue.proc : this.warmValue).direct) this.dropSpare(this.warmValue, new Error("direct mode off"));
+      // Only the ready spare is stopped here. Busy, idle or still-starting direct processes are never
+      // reused (see `stale`): they finish their turn and are replaced at the next turn or recycle.
+      if (this.warmValue && procOf(this.warmValue).direct) this.dropSpare(this.warmValue, new Error("direct mode off"));
     }
     for (const worker of this.workers.values()) {
       if (worker.proc !== proc) continue;
@@ -545,7 +547,7 @@ export class VibePool {
   /** Make an unused process (or primed session) the spare, or stop it when there is no room. */
   private offerSpare(value: Worker | Proc): void {
     const proc = procOf(value);
-    if (this.closed || proc.dead || this.warm) { void this.killProc(proc); return; }
+    if (this.closed || proc.dead || this.warm || this.stale(proc)) { void this.killProc(proc); return; }
     this.warm = Promise.resolve(value);
     this.warmValue = value;
   }
@@ -561,7 +563,11 @@ export class VibePool {
     this.warmValue = undefined;
     const fresh = () => this.startProc();
     const candidate: Promise<Worker | Proc> = pending
-      ? pending.then((value) => (value && !procOf(value).dead ? value : fresh()))
+      ? pending.then((value) => {
+        if (value && !procOf(value).dead && !this.stale(procOf(value))) return value;
+        if (value) void this.killProc(procOf(value));
+        return fresh();
+      })
       : fresh();
     try {
       return await raceAbort(candidate, signal);
@@ -628,7 +634,7 @@ export class VibePool {
       return;
     }
     await this.closeSession(worker);
-    if (this.spareOn && !this.warm && !this.closed) {
+    if (this.spareOn && !this.warm && !this.closed && !this.stale(worker.proc)) {
       const proc = worker.proc;
       const primed = (this.lastWarm.model ? this.primeSession(proc, this.lastWarm) : Promise.resolve(proc)).then(
         (value) => (this.warmValue = value),
@@ -962,7 +968,8 @@ export class VibePool {
     const deliveries: { park: Park; result: ToolResultMsg }[] = [];
     let steer: Msg[] = [];
 
-    if (worker && worker.proc.dead) {
+    if (worker && (worker.proc.dead || this.stale(worker.proc))) {
+      // A dead process, or a direct one after the switch to the normal mode: replay on a new one.
       this.workers.delete(request.key);
       await this.killProc(worker.proc);
       worker = undefined;
