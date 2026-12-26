@@ -66,6 +66,33 @@ export function textOf(content: string | readonly (TextContent | ImageContent | 
 }
 
 /** Builds ACP prompt content: consecutive text is merged, images become real image blocks when allowed. */
+/** Vibe 3.2.9 refuses an ACP prompt with more images than this (`MAX_IMAGES_PER_MESSAGE`, "Too many images"). */
+export const MAX_PROMPT_IMAGES = 8;
+
+/**
+ * Keep at most `max` images in one prompt: the most recent ones. Older images become a short text
+ * note, so a replayed conversation with many screenshots still reaches Vibe instead of failing
+ * every turn with "Too many images: N > 8".
+ */
+export function capImages(blocks: readonly AcpContent[], max = MAX_PROMPT_IMAGES): AcpContent[] {
+  const total = blocks.filter((b) => b.type === "image").length;
+  if (total <= max) return [...blocks];
+  let drop = total - max;
+  const out: AcpContent[] = [];
+  for (const block of blocks) {
+    if (block.type === "image" && drop > 0) {
+      drop--;
+      const note = `[earlier image left out: Vibe accepts at most ${max} images per message]`;
+      const last = out.at(-1);
+      if (last?.type === "text") last.text += `\n${note}\n`;
+      else out.push({ type: "text", text: `${note}\n` });
+      continue;
+    }
+    out.push(block.type === "text" ? { ...block } : block);
+  }
+  return out;
+}
+
 export class PromptBuilder {
   readonly blocks: AcpContent[] = [];
   private readonly images: boolean;
