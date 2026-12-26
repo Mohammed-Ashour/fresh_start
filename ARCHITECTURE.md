@@ -93,7 +93,7 @@ A machine kind may also define `kind_<kind>_outdated`. An installed item it repo
 1. Add a row to `lib/kinds.tsv`.
 2. For a copy kind, add its target function to `lib/pi-items.sh` if none fits. For a machine kind, add `kind_<kind>_installed` and `kind_<kind>_install` to `lib/system-items.sh`. A new family also needs `<family>_state` and `<family>_run` in `setup` and its planning rule in `item_plan`.
 3. Add kind-specific source checks to `scripts/check-repo.mjs` if the kind has any. It reads the kinds from `lib/kinds.tsv` and checks that the functions above exist.
-4. Add catalog rows. A new category also needs a label and summary in `lib/catalog.sh` and a README category row.
+4. Add catalog rows. A new category also needs a label and summary in `lib/catalog.sh` and a README category row. A new skill, extension or prompt also gets an entry in `docs/pi.md`, which describes each one; `scripts/check-repo.sh` only checks the README rows.
 5. Cover it with a fixture in `scripts/fixtures/installer/` and the two installer checks.
 
 ### Pi Roam plugins
