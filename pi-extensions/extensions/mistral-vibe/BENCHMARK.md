@@ -60,3 +60,14 @@ The second-turn numbers vary with Mistral's cache and network more than with thi
 | output tokens | 645 to 698 | 1,196 | **620** |
 
 Before: every plugin run started with failed calls. Vibe 3.2.9 runs tools through `run_typescript` and lists an MCP server's tools only after `search_tool_functions`, and the old note told the model to call `pi_<name>` directly, a name Vibe refuses as a top-level tool. Now the first prompt of each session gives the call form and each host tool's signature (`bridgeNote` in `core/profile.ts`). Input tokens are about half of plain vibe's because of the minimal system prompt and fewer steps. The remaining failed calls are the model reading a file path it guessed.
+
+## Direct mode
+
+`MISTRAL_VIBE_DIRECT=1` against the normal mode (main with the minimal harness flag and the duplicate prompt fix) and plain `vibe -p`, thinking `low`. Each model ran t1 to t7 once plus a second run of t3, t6 and t7: 10 runs per arm and model, 60 in total. All runs passed their tests. Percent changes are ratios of per-task means; the intervals resample the seven tasks, so they reflect task mix more than repeatability.
+
+| Model | Normal mode | Direct mode | Plain vibe | Direct vs normal, 95% interval |
+| --- | --- | --- | --- | --- |
+| mistral-5-0-nano | 12.70 s | 11.36 s | 11.07 s | -10.6% [-17.3, +2.2] |
+| mistral-5-0-flash | 14.65 s | 12.93 s | 10.67 s | -11.8% [-20.5, -1.6] |
+
+On Nano, direct mode also used 38% fewer input tokens and 28% fewer output tokens than the normal mode. Its uncached input rose a little, so this is not a cost claim. Flash in direct mode is still 21% slower than plain Vibe: most of the gap is extra checking and revising by the model on the multi-file task. Across both plugin arms, all 399 Pi tool calls matched the bridge's permissions and effects, with no `run_typescript` call in direct mode and no Vibe-native effect.

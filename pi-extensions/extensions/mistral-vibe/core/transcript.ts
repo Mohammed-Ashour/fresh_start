@@ -120,8 +120,8 @@ function resultTag(message: ToolResultMsg): string {
  * with tool calls and results kept as structured tags and images as real image blocks. `tools` are
  * the host tools Vibe can call directly (the ones it listed from the bridge).
  */
-export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], tools: readonly BridgeTool[], render: SystemRenderer = renderSystemUpdate, composed = false): void {
-  builder.text(bridgeNote(tools));
+export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], tools: readonly BridgeTool[], render: SystemRenderer = renderSystemUpdate, composed = false, direct = false): void {
+  builder.text(bridgeNote(tools, direct));
   if (systemPrompt.trim()) {
     builder.text(`<system_instructions>\n${systemPrompt.trim()}\n</system_instructions>\n\n`);
   }
@@ -232,11 +232,11 @@ export function resultContent(message: ToolResultMsg): McpContent[] {
 }
 
 /** A note telling Vibe about tools that changed since it listed them. Empty when nothing changed. */
-export function toolNote(added: readonly BridgeTool[], removed: readonly string[]): string {
+export function toolNote(added: readonly BridgeTool[], removed: readonly string[], direct = false): string {
   if (added.length === 0 && removed.length === 0) return "";
   const lines = ["<tools_changed>"];
   if (added.length > 0) {
-    lines.push(`New tools are available. Call them inside run_typescript through ${toolRef(CALL_TOOL)}({ name: ..., arguments: {...} }):`);
+    lines.push(`New tools are available. Call them ${direct ? "through " + CALL_TOOL : "inside run_typescript through " + toolRef(CALL_TOOL)}({ name: ..., arguments: {...} }):`);
     for (const tool of added) lines.push(`- ${tool.hostName}: ${tool.description.replace(/\s+/g, " ").replace(/</g, "‹").replace(/>/g, "›").slice(0, 300)}\n  schema: ${JSON.stringify(tool.inputSchema)}`);
   }
   if (removed.length > 0) lines.push(`These tools are no longer available; do not call them: ${removed.join(", ")}`);

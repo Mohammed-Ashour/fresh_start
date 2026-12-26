@@ -18,6 +18,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { aliases, directInterpreter, launcher } from "./direct.ts";
 import { join } from "node:path";
 import { AcpConnection, abortError, type AcpConfigOption, type AcpContent, type AcpPromptResult, type AcpUpdate } from "./acp.ts";
 import {
@@ -89,6 +90,8 @@ export interface PoolOptions {
 
 /** Enough to `session/resume` a conversation in a later process: Vibe's session id and what it has. */
 export interface ResumePoint {
+  /** Old entries used the programmatic route. Never restore incompatible tool instructions. */
+  direct?: boolean;
   sessionId: string;
   /** How many host messages Vibe has (the first `count` of the filtered transcript). */
   count: number;
@@ -137,6 +140,7 @@ export interface WarmRequest {
 }
 
 interface Proc {
+  direct: boolean;
   conn: AcpConnection;
   bridge: Bridge;
   cwd: string;
@@ -178,6 +182,7 @@ interface Worker {
 }
 
 interface Snapshot {
+  direct: boolean;
   sessionId: string;
   synced: string[];
   undelivered: Msg[];
@@ -296,15 +301,38 @@ export class VibePool {
 
   // ── processes ──────────────────────────────────────────────────────────────
 
+  private directFailed = false;
+
+  private fallback(): void {
+    if (this.directFailed) return;
+    this.directFailed = true;
+    this.warn("Direct MCP unavailable. Expected Vibe 3.2.9 and harness 0.1.53 with a compatible Python entrypoint. Using programmatic MCP.");
+  }
+
+  private async startProc(): Promise<Proc> {
+    const proc = this.spawnProc();
+    try {
+      await proc.ready;
+      return proc;
+    } catch (error) {
+      if (!proc.direct || this.closed) throw error;
+      this.fallback();
+      return this.startProc();
+    }
+  }
+
   private spawnProc(): Proc {
     const command = this.options.command ?? findVibeAcp(this.env);
     if (!command) throw new Error("vibe-acp was not found. Install Mistral Vibe, put vibe-acp on PATH or ~/.local/bin, or set VIBE_ACP_BIN.");
+    const requested = this.env.MISTRAL_VIBE_DIRECT === "1" && !this.directFailed;
+    const python = requested && !this.options.args?.length ? directInterpreter(command) : undefined;
+    if (requested && !python) this.fallback();
     const home = this.stagedHome();
     const cwd = makeTempDir("cwd");
     let proc!: Proc;
     const conn = new AcpConnection({
-      command,
-      args: this.options.args,
+      command: python ?? command,
+      args: python ? ["-I", "-B", "-c", launcher] : this.options.args,
       cwd,
       env: vibeEnv(this.env, home),
       onUpdate: (sessionId, update) => this.onUpdate(sessionId, update),
@@ -318,6 +346,7 @@ export class VibePool {
     const ready = (async () => {
       const bridge = await bridgePromise;
       proc.bridge = bridge;
+      bridge.direct = !!python;
       if (proc.dead) { await bridge.close(); throw new Error(CLOSED_MESSAGE); }
       conn.start();
       await conn.initialize({ name: this.options.clientName ?? "pi", version: this.options.clientVersion ?? "mistral-vibe" }, undefined, START_TIMEOUT_MS);
@@ -327,7 +356,7 @@ export class VibePool {
         if (status && typeof status.authenticated === "boolean") proc.authenticated = status.authenticated;
       }, () => undefined);
     })();
-    proc = { conn, bridge: undefined as unknown as Bridge, cwd, ready, dead: false };
+    proc = { direct: !!python, conn, bridge: undefined as unknown as Bridge, cwd, ready, dead: false };
     // A process that failed to start is cleaned up at once (temp folder, bridge, child).
     ready.catch(() => { void this.killProc(proc); });
     this.procs.add(proc);
@@ -444,7 +473,7 @@ export class VibePool {
     return pending.then(async (value) => {
       if (!value || this.closed || this.warm !== pending) return;
       if ("sessionId" in value) {
-        if (this.lastWarm.tools && !value.proc.bridge.listedTools) value.proc.bridge.setTools(this.lastWarm.tools);
+        if (this.lastWarm.tools && !value.proc.bridge.listedTools) value.proc.bridge.setTools(value.proc.direct ? aliases(this.lastWarm.tools) : this.lastWarm.tools);
         await this.configure(value, this.lastWarm).catch(() => undefined);
       } else if (this.lastWarm.model) {
         const primed = this.primeSession(value, this.lastWarm).then((worker) => (this.warmValue = worker), (error) => this.dropSpare(value, error));
@@ -464,8 +493,7 @@ export class VibePool {
   }
 
   private async makeWarm(request: WarmRequest): Promise<Worker | Proc> {
-    const proc = this.spawnProc();
-    await proc.ready;
+    const proc = await this.startProc();
     if (!request.model) return proc;
     try {
       return await this.primeSession(proc, request);
@@ -476,7 +504,7 @@ export class VibePool {
   }
 
   private async primeSession(proc: Proc, request: WarmRequest): Promise<Worker> {
-    if (request.tools) proc.bridge.setTools(request.tools);
+    if (request.tools) proc.bridge.setTools(proc.direct ? aliases(request.tools) : request.tools);
     const worker = await this.newSession(proc);
     await this.configure(worker, request);
     this.log("warm.ready", { model: worker.applied.model, thinking: worker.applied.thinking });
@@ -509,11 +537,7 @@ export class VibePool {
     const pending = this.warm;
     this.warm = undefined;
     this.warmValue = undefined;
-    const fresh = async (): Promise<Proc> => {
-      const proc = this.spawnProc();
-      await proc.ready;
-      return proc;
-    };
+    const fresh = () => this.startProc();
     const candidate: Promise<Worker | Proc> = pending
       ? pending.then((value) => (value && !procOf(value).dead ? value : fresh()))
       : fresh();
@@ -606,7 +630,7 @@ export class VibePool {
 
   private snapshotOf(worker: Worker): Snapshot {
     return {
-      sessionId: worker.sessionId, synced: worker.synced, undelivered: worker.undelivered, told: worker.told,
+      direct: worker.proc.direct, sessionId: worker.sessionId, synced: worker.synced, undelivered: worker.undelivered, told: worker.told,
       applied: { ...worker.applied }, interrupted: worker.interrupted,
     };
   }
@@ -659,7 +683,8 @@ export class VibePool {
     const worker = this.workers.get(key);
     const state = worker && !(worker.prompt && !worker.prompt.done) ? worker : this.snapshots.get(key);
     if (!state || state.synced.length === 0) return undefined;
-    return { sessionId: state.sessionId, count: state.synced.length, hash: hashFingerprints(state.synced) };
+    const direct = "proc" in state ? state.proc.direct : state.direct;
+    return { ...(direct ? { direct } : {}), sessionId: state.sessionId, count: state.synced.length, hash: hashFingerprints(state.synced) };
   }
 
   /** A resume point from an earlier process (Pi restart or /resume); used when the transcript still matches. */
@@ -983,7 +1008,7 @@ export class VibePool {
     w.sink = request;
     request.onStage?.(path === "resume" ? "thinking" : "starting");
     try {
-      w.proc.bridge.setTools(request.tools);
+      w.proc.bridge.setTools(w.proc.direct ? aliases(request.tools) : request.tools);
       w.proc.bridge.onPark = (park) => this.attachPark(w, park);
       const usageBefore = { ...w.usage };
 
@@ -1055,7 +1080,7 @@ export class VibePool {
     if (this.snapshots.has(key) || seed.count > fps.length || seed.count === 0) return;
     const synced = fps.slice(0, seed.count);
     if (hashFingerprints(synced) !== seed.hash) return;
-    this.snapshots.set(key, { sessionId: seed.sessionId, synced, undelivered: [], applied: {} });
+    this.snapshots.set(key, { direct: seed.direct === true, sessionId: seed.sessionId, synced, undelivered: [], applied: {} });
   }
 
   private followUpBlocks(worker: Worker): AcpContent[] {
@@ -1122,6 +1147,7 @@ export class VibePool {
 
   /** Tell Vibe about tools that changed since it listed them, and remember what it now knows. */
   private toolChanges(worker: Worker, tools: readonly BridgeTool[]): string {
+    if (worker.proc.direct) tools = aliases(tools);
     if (!worker.told) {
       const listed = worker.proc.bridge.listedTools;
       worker.told = new Map((listed ?? tools).map((t) => [t.hostName, toolFingerprint(t)]));
@@ -1131,7 +1157,7 @@ export class VibePool {
     const added = tools.filter((t) => worker.told!.get(t.hostName) !== toolFingerprint(t));
     const removed = [...worker.told.keys()].filter((name) => !current.has(name));
     worker.told = new Map(tools.map((t) => [t.hostName, toolFingerprint(t)]));
-    return toolNote(added, removed);
+    return toolNote(added, removed, worker.proc.direct);
   }
 
   private deltaBlocks(worker: Worker, tail: Msg[], request: TurnRequest): AcpContent[] {
@@ -1163,10 +1189,10 @@ export class VibePool {
   private async rebuildOn(warm: Worker | Proc, proc: Proc, request: TurnRequest, messages: Msg[], fps: string[]): Promise<{ worker: Worker; blocks: AcpContent[]; path: string }> {
     const signal = request.signal;
     const snapshot = this.snapshots.get(request.key);
-    proc.bridge.setTools(request.tools);
+    proc.bridge.setTools(proc.direct ? aliases(request.tools) : request.tools);
 
     // 1. Same conversation after an idle reap or a host restart: resume Vibe's saved session, no replay.
-    if (snapshot && isPrefix(snapshot.synced, fps) && (proc.conn.can("resume") || proc.conn.can("load"))) {
+    if (snapshot && snapshot.direct === proc.direct && isPrefix(snapshot.synced, fps) && (proc.conn.can("resume") || proc.conn.can("load"))) {
       const worker = await this.reopen(warm, proc, snapshot.sessionId, "resume", signal);
       if (worker) {
         worker.synced = snapshot.synced;
@@ -1184,6 +1210,7 @@ export class VibePool {
     if (proc.conn.can("fork") && !request.oneShot) {
       let best: { sessionId: string; synced: string[]; told?: Map<string, string>; applied: Worker["applied"] } | undefined;
       for (const candidate of [...this.workers.values(), ...this.snapshots.values()]) {
+        if (("proc" in candidate ? candidate.proc.direct : candidate.direct) !== proc.direct) continue;
         const prompt = (candidate as Partial<Worker>).prompt;
         const busy = prompt !== undefined && !prompt.done;
         if (busy || candidate.synced.length < 2 || !isPrefix(candidate.synced, fps)) continue;
@@ -1216,7 +1243,7 @@ export class VibePool {
     const trailing = messages.slice(lastAssistant + 1);
     const builder = new PromptBuilder(proc.conn.supportsImages);
     if (history.some((m) => m.role !== "system")) this.stats.replays++;
-    renderReplay(builder, history, request.systemPrompt, trailing, directTools(proc.bridge.listedTools, request.tools), this.render, request.systemPromptComposed);
+    renderReplay(builder, history, request.systemPrompt, trailing, directTools(proc.bridge.listedTools, proc.bridge.tools), this.render, request.systemPromptComposed, proc.direct);
     worker.told = undefined;
     const note = this.toolChanges(worker, request.tools);
     if (note) builder.text(note);
