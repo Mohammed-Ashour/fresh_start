@@ -141,7 +141,24 @@ export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], s
     }
     builder.text("</conversation_so_far>\n\n");
   }
-  renderDelta(builder, trailing, render);
+  renderDelta(builder, trailing.filter((m) => !(m.role === "system" && reflectedIn(m, systemPrompt))), render);
+}
+
+/**
+ * Whether a system message is already part of the system prompt sent above it. Pi composes the
+ * current prompt from every system message (its initial one and later model, tool or skill
+ * updates), so on a rebuild those messages would otherwise reach Vibe twice: once inside
+ * <system_instructions> and again as <system_update>. Measured: the first prompt of every new
+ * session carried the whole system prompt twice. A host without a composed prompt sends only the
+ * first message's text as the prompt, so its later updates are not contained and are still sent.
+ */
+function reflectedIn(message: SystemMsg, systemPrompt: string): boolean {
+  const prompt = systemPrompt.trim();
+  if (!prompt) return false;
+  const parts = [textOf(message.content), ...Object.values(message.sections ?? {}).filter((v): v is string => typeof v === "string")]
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length > 0 && parts.every((part) => prompt.includes(part));
 }
 
 /** Renders a mid-conversation system message (content plus changed or removed prompt sections). */
