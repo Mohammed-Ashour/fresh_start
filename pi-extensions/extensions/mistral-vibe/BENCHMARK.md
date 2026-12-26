@@ -44,3 +44,19 @@ What changed:
 - **Steering**: delivered at Vibe's next step, in both Roam orderings and in Pi (see `tests/steering.test.mjs`, `tests/pi.test.mjs` and `roam/test/runtime.test.ts`).
 
 The second-turn numbers vary with Mistral's cache and network more than with this plugin; the floor measured directly against vibe-acp is 0.32 s.
+
+## Against plain vibe
+
+`vibe -p` (Vibe's own tools, `--auto-approve`) against `pi -p` with this plugin, both on `mistral-large-4-0`, thinking `medium`, vibe-acp 3.2.9. Five small edit tasks, each checked by its own tests: a two-bug fix, a rename across files, a 2-line change among 5 near-identical blocks, two new CLI options, a Makefile target (tabs) plus a YAML step. Three runs of each task per side, 4 at a time. Tokens are Vibe's own counts from its session journal. Pi ran with `-ne -ns -np -nc --no-mcp`, so only this plugin was loaded; a one-shot `pi -p` cannot prewarm, so every Pi run includes a cold Vibe start.
+
+| Per task, average | plain vibe | plugin, before | plugin, now |
+| --- | --- | --- | --- |
+| tests passed | 15/15 | 15/15 | 15/15 |
+| wall time | 11.6 to 12.5 s | 20.1 s | **12.2 s** |
+| tool calls | 6.5 to 7.1 | 11.6 | **6.3** |
+| failed or refused calls | 0 to 0.1 | 3.1 | 0.2 |
+| tool searches | 0 | 2.3 | **0** |
+| input tokens (uncached) | 65k (11k) | 61k (5.7k) | **30k (3.7k)** |
+| output tokens | 645 to 698 | 1,196 | **620** |
+
+Before: every plugin run started with failed calls. Vibe 3.2.9 runs tools through `run_typescript` and lists an MCP server's tools only after `search_tool_functions`, and the old note told the model to call `pi_<name>` directly, a name Vibe refuses as a top-level tool. Now the first prompt of each session gives the call form and each host tool's signature (`bridgeNote` in `core/profile.ts`). Input tokens are about half of plain vibe's because of the minimal system prompt and fewer steps. The remaining failed calls are the model reading a file path it guessed.
