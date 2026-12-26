@@ -4,7 +4,6 @@ Everything `./setup` can do, in detail. The [README](../README.md) has the short
 
 ## Commands and options
 
-
 ```bash
 ./setup                                  # Pick items in a grouped, interactive checklist
 ./setup install zed                      # One item, or a whole category
@@ -29,7 +28,6 @@ Exit status: `0` success, `1` an item failed, `2` usage error (unknown name or o
 
 ## Picker and status
 
-
 Run `./setup` in a terminal. It prints `Checking N items…` with a running count while it works out each item's status, then opens the picker on the groups: one line per category, with its description, item count, and status (for example `9/10 installed · 2 updates`, or `not installed`). The mark in front of a group is `[x]` when all of its items are selected, `[~]` when some are, and `[ ]` when none are. The current row has a `▸` and is shown in reverse video.
 
 | Screen | Keys |
@@ -51,7 +49,6 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 
 ## How installs work
 
-
 - Homebrew items need Homebrew. The `homebrew` item installs it (Apple Silicon at `/opt/homebrew`, Intel at `/usr/local`), and `brew update` runs once before the first brew install in a run.
 - Selecting an item also selects what it requires. Every pi extension, prompt, and package requires `pi`, which requires `node`; `mini-agents` requires `pi-web-access`, and the skills list their dependencies. The plan shows them. A machine item that is already installed does not bring its own requirements, so a `pi` installed through nvm needs neither the `node` formula nor Homebrew.
 - `pi` installs the pinned pi coding agent with `npm install -g` (the version is the catalog source). When `pi --version` differs from the pin, `pi` shows `update available`, and installing it installs the pin. `./setup` uses the first `pi` on `PATH`; when there are several (an old Homebrew one next to nvm's, say), every run warns and names the one it uses. On a fresh machine `./setup install pi-extensions` installs Homebrew, node, and pi first, then copies the extensions into the agent folder.
@@ -65,13 +62,11 @@ Installs are idempotent. Running a command again reports `already set up` or `up
 
 ## Zsh theme
 
-
 The `powerlevel10k` item (in `core`) installs Powerlevel10k and a portable, minimal prompt configuration at `~/.p10k.zsh`. It keeps the directory, Git state, active Python/Node/Kubernetes context, command duration, and time visible using foreground colors without background blocks.
 
 Existing `~/.p10k.zsh` files are preserved. Installing the item sets the `ZSH_THEME` line in `~/.zshrc` and adds the config source line if it is missing.
 
 ## Pi Roam plugins
-
 
 A `pi-roam-plugin` row copies a repository folder to `~/.config/pi/plugins/<name>`, the plugin folder every Pi on the machine loads. The folder is either one plugin (`plugin.json` and `README.md`) or a repository whose `package.json` lists its plugin folders in `"chord": { "plugins": [...] }`. Copies follow the same status rules as extensions, including kept local edits and `--force`. They need neither pi nor the pi agent folder. A missing `~/.config/pi/plugins` is created with mode `0700`, because Pi Roam refuses a plugin folder that others can write to.
 
@@ -84,7 +79,6 @@ Rows go in the `pi-roam-plugins` category, and the README `pi-roam-plugins` cate
 ```
 
 ## CI and local checks
-
 
 `.github/workflows/ci.yml` runs on pull requests and on pushes to `main`. Each job runs only when its paths change (`dorny/paths-filter`). No secrets, no model calls: the extension tests use a fake model server.
 
@@ -107,7 +101,6 @@ TSC="$(command -v tsc)" pi-extensions/test.sh   # needs pi on PATH (npm i -g @ea
 ```
 
 ## After setup
-
 
 ```bash
 /reload           # Apply pi extension and skill changes

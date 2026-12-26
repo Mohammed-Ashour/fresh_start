@@ -4,7 +4,6 @@ What this repository installs into Pi. Install any of it with `./setup install <
 
 ## Pi skills
 
-
 Each skill is a folder with a `SKILL.md` (plus optional `references/`, `agents/`, and `scripts/`) that is copied into `~/.agents/skills/`, which the install creates, so skills install even without the pi agent folder. Its description comes from the `SKILL.md` front matter.
 
 ```bash
@@ -18,7 +17,6 @@ Each skill is a folder with a `SKILL.md` (plus optional `references/`, `agents/`
 The skill copies follow the same status rules as extensions (see [Picker and status](installer.md#picker-and-status)). Installed copies record their version, so a repository update applies only to a copy you have not edited.
 
 ### Included skills
-
 
 | Skill | Purpose |
 |-------|--------|
@@ -54,7 +52,6 @@ The skill copies follow the same status rules as extensions (see [Picker and sta
 | `unslop` | Cut AI tells from any writing |
 
 ## Pi extensions
-
 
 Extensions are copied into `~/.pi/agent/extensions/`. The `/commit` and `/pr` prompt templates from `pi-extensions/prompts/` are copied into `~/.pi/agent/prompts/`. The `pi-web-access` package is installed through `pi` at the version pinned in the catalog; when `pi list` already shows that source, it is reported as up to date and not reinstalled. Pinned versions are deliberate; bump them on purpose.
 

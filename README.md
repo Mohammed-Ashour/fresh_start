@@ -13,7 +13,7 @@ cd fresh_start
 ./setup
 ```
 
-`./setup` opens the picker. Space ticks a group or an item, `/` filters by name, and Enter shows the plan and asks before anything changes. Add `--dry-run` to see the plan without installing anything.
+`./setup` opens the picker. Space ticks a group or an item and `/` filters the list. With something ticked, Enter shows the plan and asks before anything changes. Add `--dry-run` to see the plan without installing anything.
 
 You can also name what you want:
 
@@ -26,7 +26,7 @@ You can also name what you want:
 ./setup update                            # update installed Pi items whose repository copy changed
 ```
 
-Selecting an item also selects what it needs: `mini-agents` brings `pi-web-access`, and every Pi item brings `pi` and `node`. A second run of the same command reports `already set up` and changes nothing. If you edit an installed Pi item, `./setup update` keeps your copy until you pass `--force`.
+Selecting an item also selects what it needs: `mini-agents` brings `pi-web-access`, and every Pi extension, prompt and package brings `pi`, which brings `node`. A second run of the same command reports `already set up` or `up to date` and changes nothing. If you edit an installed Pi item, `./setup update` keeps your copy until you pass `--force`.
 
 ## What it installs
 
@@ -44,7 +44,7 @@ Selecting an item also selects what it needs: `mini-agents` brings `pi-web-acces
 
 `./setup list <category>` shows where each item stands. Here, one extension has a newer copy in the repository:
 
-![./setup list pi-extensions: thirteen extensions up to date or installed, and mistral-vibe with an update available](docs/media/setup-list.png)
+![./setup list pi-extensions: thirteen items up to date or installed, and mistral-vibe with an update available](docs/media/setup-list.png)
 
 ## Pi extensions in this repository
 

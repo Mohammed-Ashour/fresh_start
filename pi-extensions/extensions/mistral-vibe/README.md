@@ -6,7 +6,7 @@ Mistral Vibe's models in [Pi](https://pi.dev) and Pi Roam, through the local `vi
 
 ## Quick start
 
-Sign in to Mistral Vibe once by running `vibe`. Then, from the repository root:
+Sign in to Mistral Vibe once by running `vibe`, and make sure `vibe-acp` is on `PATH` or in `~/.local/bin`. Then, from the repository root:
 
 ```bash
 ./setup install mistral-vibe        # Pi
@@ -19,15 +19,15 @@ In Pi, run `/reload` and pick a `mistral-vibe` model with `/model`. [Install det
 
 Against plain `vibe -p` on the same model and five edit tasks, three runs each:
 
-![Bar charts: seconds per task 12.5 for plain vibe, 20.1 for the plugin before, 12.2 now; tool calls 7.1, 11.6, 6.3; input tokens 65k, 61k, 30k](../../../docs/media/benchmark.svg)
+![Bar charts: seconds per task 11.6 to 12.5 for plain vibe over two benchmark rounds, 20.1 for the plugin before, 12.2 now; tool calls 6.5 to 7.1, 11.6, 6.3; input tokens 65k to 66k, 61k, 30k](../../../docs/media/benchmark.svg)
 
-The plugin used to be the slow one. Vibe shows an MCP server's tools to the model only after a tool search, so the model guessed tool names, tried its own blocked tools, and searched two or three times before its first real call. Each session now starts with the exact call form and a signature for every Pi tool. Input tokens are lower than plain Vibe's because the plugin uses Vibe's minimal system prompt and the model takes fewer steps. [BENCHMARK.md](BENCHMARK.md) has the method, the start-up timings and the raw numbers.
+The plugin used to be the slow one. Vibe shows an MCP server's tools to the model only after a tool search, so the model guessed tool names, tried its own blocked tools, and searched two or three times before its first real call. Each session now starts with the exact call form and a signature for each Pi tool, as many as fit an 8,000-character budget (past it, a tool gets its name and summary). Input tokens are lower than plain Vibe's because the plugin uses Vibe's minimal system prompt and the model takes fewer steps. [BENCHMARK.md](BENCHMARK.md) has the method, the start-up timings and the raw numbers.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  host["Pi or Pi Roam"] -- "ACP over stdio" --> vibe["vibe-acp, the Mistral model"]
+  host["Pi or Pi Roam"] -- "ACP over stdio" --> vibe["vibe-acp, which calls Mistral's API"]
   vibe -- "tools.mcp_pi.read, edit, bash, ..." --> bridge["MCP bridge in the plugin, local HTTP"]
   bridge -- "host tool call, with the host's approvals" --> host
 ```
@@ -141,7 +141,7 @@ Vibe 3.2.9 always offers its model its own tools (`file_system.read_file`, `writ
 1. **Agent profile.** The staged `pi-bridge` profile enables only `pi_*` and `mcp_pi.*`, lists Vibe's tools in `disabled_tools`, and sets each to `permission = "never"`. Vibe gives a builtin whose Vibe tools are not enabled the mode `deny`, in every approval policy. Such a call fails at once with "denied by approval policy" and never reaches the plugin.
 2. **Approval policy.** Vibe is started with `VIBE_DEFAULT_APPROVAL_POLICY=ask`, `VIBE_ENABLE_AUTO_APPROVE=false` and `VIBE_BYPASS_TOOL_PERMISSIONS=false`. Vibe's default is `accept-edits`, which auto-approves its `write_file` and `edit`.
 3. **Permission requests.** Every `session/request_permission` for a bridged call (`mcp_pi.*`, including `mcp_pi.call_tool` from code mode) is approved, because the host applies its own approvals when the call arrives. Everything else is refused. Vibe 3.x sends only the call's id, so the plugin matches it to the `tool_call` update that announced it and reads the structured `_meta.tool_name` first, then the title, including "Run …" and "Waiting for approval to run …". A title is free text, so a call known only by its title is approved only when it names a tool the bridge offers.
-4. **Prompt.** Each new Vibe session starts with a note: its own tools are disabled, the host's tools are called inside `run_typescript` as `tools.mcp_pi.<name>(…)`, and here is each one's signature. The model then calls the host's tools directly instead of trying its own or searching first.
+4. **Prompt.** Each new Vibe session starts with a note: its own tools are disabled, the host's tools are called inside `run_typescript` as `tools.mcp_pi.<name>(…)`, and here is each one's signature (as many as fit the note's 8,000-character budget). The model then calls the host's tools directly instead of trying its own or searching first.
 
 What Vibe does on its own stays visible. Pi shows it in the status line. Roam has no status line for providers, so it shows a short thinking note instead: "Vibe: Searching for relevant tools", "Vibe: refused its own tool read_file (only host tools run)", "Vibe: compacting its context", or "Vibe: still working (30s)" after 15 s with nothing new. Thinking is not part of the transcript fingerprint, so these notes never cause a replay.
 
