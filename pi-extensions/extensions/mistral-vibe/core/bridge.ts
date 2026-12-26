@@ -26,6 +26,11 @@ export const BRIDGE_SERVER = "pi";
 export const CALL_TOOL = "call_tool";
 export const POLL_TOOL = "bridge_poll_result";
 const RESERVED = new Set([CALL_TOOL, POLL_TOOL]);
+
+/** How the model reaches a bridged tool: Vibe 3.2.9 runs every tool call through `run_typescript`. */
+export function toolRef(name: string): string {
+  return `tools.mcp_${BRIDGE_SERVER}.${name}`;
+}
 const TOKEN_HEADER = "x-pi-bridge-token";
 const PATH = "/mcp";
 const MAX_BODY = 8 * 1024 * 1024;
@@ -34,7 +39,7 @@ const MAX_TOOLS = 128;
 const PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18"];
 
 export interface BridgeTool {
-  /** MCP-safe name Vibe sees (as `pi_<name>`). */
+  /** MCP-safe name, also a valid identifier: Vibe 3.2.9 exposes it as `tools.mcp_pi.<name>` in run_typescript. */
   name: string;
   /** The host's tool name. */
   hostName: string;
@@ -59,7 +64,8 @@ export function projectTools(tools: readonly ToolDef[]): BridgeTool[] {
   for (const tool of tools) {
     if (out.length >= MAX_TOOLS) break;
     if (typeof tool?.name !== "string" || hosts.has(tool.name)) continue;
-    let name = tool.name.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60) || "tool";
+    let name = tool.name.replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60) || "tool";
+    if (/^[0-9]/.test(name)) name = `t_${name}`.slice(0, 60);
     if (RESERVED.has(name) || names.has(name)) {
       let n = 2;
       while (RESERVED.has(`${name}_${n}`) || names.has(`${name}_${n}`)) n++;
@@ -266,7 +272,7 @@ export class Bridge {
     let tool: BridgeTool | undefined;
     let callArgs = args;
     if (name === CALL_TOOL) {
-      const wanted = typeof args.name === "string" ? args.name.replace(/^(mcp_pi\.|pi_)/, "") : "";
+      const wanted = typeof args.name === "string" ? args.name.replace(/^(tools\.)?(mcp_pi\.|pi_)/, "") : "";
       tool = this.registry.find((t) => t.hostName === wanted || t.name === wanted);
       const inner = args.arguments;
       callArgs = inner && typeof inner === "object" && !Array.isArray(inner) ? (inner as Record<string, unknown>) : {};
@@ -319,7 +325,7 @@ export class Bridge {
           this.escalations.set(callId, { hostName });
           resolve(text(
             `STILL RUNNING: the host tool "${hostName}" is still running.\n` +
-            `Call the ${POLL_TOOL} tool (pi_${POLL_TOOL}) with callId "${callId}" to wait for its result. Keep polling until it finishes; do not end your turn or start unrelated work meanwhile.`,
+            `Call ${toolRef(POLL_TOOL)}({ callId: "${callId}" }) inside run_typescript to wait for its result. Keep polling until it finishes; do not end your turn or start unrelated work meanwhile.`,
           ));
         }, this.escalateAfterMs);
         (timer as { unref?: () => void }).unref?.();

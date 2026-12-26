@@ -16,7 +16,9 @@
  * `enabled_tools` is read.
  */
 
-import { BRIDGE_SERVER, CALL_TOOL, POLL_TOOL, type BridgeTool } from "./bridge.ts";
+import { CALL_TOOL, POLL_TOOL, toolRef, type BridgeTool } from "./bridge.ts";
+
+export { toolRef };
 
 export const AGENT_NAME = "pi-bridge";
 
@@ -40,11 +42,6 @@ system_prompt_id = "minimal"
 ${NATIVE_TOOLS.map((name) => `\n[tools.${name}]\npermission = "never"`).join("\n")}
 `;
 
-/** How the model reaches a bridged tool: Vibe 3.2.9 runs every tool call through `run_typescript`. */
-export function toolRef(name: string): string {
-  return `tools.mcp_${BRIDGE_SERVER}.${name}`;
-}
-
 /**
  * Told to Vibe at the start of every session. Measured on Vibe 3.2.9: Vibe lists an MCP server's
  * tools only after a `search_tool_functions` call, so without this note the model tried the host's
@@ -53,17 +50,29 @@ export function toolRef(name: string): string {
  * tool's signature lets it call the host's tools at once.
  */
 export function bridgeNote(tools: readonly BridgeTool[]): string {
+  const example = tools.find((t) => t.name === "read") ?? tools[0];
   const lines = [
     "<tool_rules>",
     "Your built-in tools (read_file, write_file, edit, bash, grep, file_system.*, process.*) are disabled in this session and every call is refused. " +
       "Use the host's tools below instead; they are already loaded, so do not search for tools.",
     "Call them inside run_typescript, for example:",
-    `async function main() { return await ${toolRef("read")}({ path: "README.md" }); }`,
+    `async function main() { return await ${toolRef(example?.name ?? "<name>")}(${example ? exampleArgs(example.inputSchema) : "{ ... }"}); }`,
     "Independent calls can share one run_typescript with Promise.all.",
     "",
-    "Host tools (the system instructions describe them by these names):",
+    "Host tools:",
   ];
-  for (const tool of tools) lines.push(`- ${toolRef(tool.name)}(${signature(tool.inputSchema)})${summary(tool.description)}`);
+  // Full signatures while they fit the budget, then name and summary, then the name alone: a host
+  // with many tools must not pay tens of thousands of tokens on every new session.
+  let used = 0;
+  for (const tool of tools) {
+    const host = tool.hostName !== tool.name ? ` (host name: ${clean(tool.hostName).slice(0, 80)})` : "";
+    const full = `- ${toolRef(tool.name)}(${signature(tool.inputSchema)})${host}${summary(tool.description)}`;
+    const short = `- ${toolRef(tool.name)}(...)${host}${summary(tool.description)}`;
+    const bare = `- ${toolRef(tool.name)}(...)${host}`;
+    const line = used + full.length <= NOTE_BUDGET ? full : used + short.length <= NOTE_BUDGET ? short : bare;
+    used += line.length + 1;
+    lines.push(line);
+  }
   lines.push(
     `- ${toolRef(CALL_TOOL)}({ name: string; arguments?: object }): only for tools announced later in the conversation.`,
     `- ${toolRef(POLL_TOOL)}({ callId: string }): only after a host tool returns STILL RUNNING.`,
@@ -74,27 +83,77 @@ export function bridgeNote(tools: readonly BridgeTool[]): string {
   return lines.join("\n");
 }
 
+/** Characters of tool lines before the note drops signatures, then summaries. */
+const NOTE_BUDGET = 8000;
+
+/** Text from the host, kept from opening or closing a prompt tag. */
+function clean(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replace(/</g, "‹").replace(/>/g, "›");
+}
+
+/** Example arguments for the first required string field, e.g. `{ path: "..." }`. */
+function exampleArgs(schema: Record<string, unknown>): string {
+  const props = (schema.properties ?? {}) as Record<string, any>;
+  const required: string[] = Array.isArray(schema.required) ? (schema.required as string[]) : [];
+  const key = required.find((k) => props[k]?.type === "string" && /^[A-Za-z_$][\w$]*$/.test(k));
+  if (key === "path") return '{ path: "README.md" }';
+  return key ? `{ ${key}: "..." }` : "{ ... }";
+}
+
 /** The first sentence of a description, short. */
 function summary(description: string): string {
-  const flat = description.replace(/\s+/g, " ").trim();
+  const flat = clean(description);
   if (!flat) return "";
   const first = flat.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? flat;
   return `: ${first.length > 160 ? `${first.slice(0, 157)}...` : first}`;
 }
 
-/** A compact TypeScript-like parameter type for a JSON schema, e.g. `{ path: string; limit?: number }`. */
-export function signature(schema: Record<string, unknown>, depth = 0): string {
-  const text = typeOf(schema, depth);
-  return text.length > 400 ? `${text.slice(0, 397)}...` : text;
+/**
+ * A compact TypeScript-like parameter type for a JSON schema, e.g. `{ path: string; limit?: number }`.
+ * Required fields come first and a long one is cut whole, so a cut never hides a required field
+ * behind an optional one.
+ */
+export function signature(schema: Record<string, unknown>, max = 400): string {
+  const fields = fieldsOf(schema, 0);
+  if (!fields) return typeOf(schema, 0);
+  if (fields.length === 0) return "{}";
+  const out: string[] = [];
+  let used = 4;
+  for (const field of fields) {
+    const piece = field.length > 120 ? `${field.slice(0, field.indexOf(":") + 1)} unknown` : field;
+    if (used + piece.length + 2 > max) { out.push("..."); break; }
+    out.push(piece);
+    used += piece.length + 2;
+  }
+  return `{ ${out.join("; ")} }`;
+}
+
+/** The fields of an object schema, required ones first; undefined for a schema that is not an object. */
+function fieldsOf(schema: unknown, depth: number): string[] | undefined {
+  if (!schema || typeof schema !== "object") return undefined;
+  const s = schema as Record<string, any>;
+  const type = Array.isArray(s.type) ? s.type.find((t: string) => t !== "null") : s.type;
+  if ((type !== "object" && type !== undefined) || s.enum || s.anyOf || s.oneOf || "const" in s) return undefined;
+  const props = s.properties && typeof s.properties === "object" ? Object.entries(s.properties as Record<string, unknown>) : [];
+  const required = new Set(Array.isArray(s.required) ? s.required : []);
+  const field = ([key, value]: [string, unknown]) => `${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}${required.has(key) ? "" : "?"}: ${typeOf(value, depth + 1)}`;
+  return [...props.filter(([k]) => required.has(k)), ...props.filter(([k]) => !required.has(k))].map(field);
 }
 
 function typeOf(schema: unknown, depth: number): string {
   if (!schema || typeof schema !== "object") return "unknown";
   const s = schema as Record<string, any>;
-  if (Array.isArray(s.enum) && s.enum.length > 0 && s.enum.length <= 8) return s.enum.map((v: unknown) => JSON.stringify(v)).join(" | ");
-  if ("const" in s) return JSON.stringify(s.const);
+  if (Array.isArray(s.enum) && s.enum.length > 0) {
+    const literal = s.enum.map((v: unknown) => JSON.stringify(v)).join(" | ");
+    return s.enum.length <= 8 && literal.length <= 80 ? literal : typeof s.enum[0] === "string" ? "string" : "unknown";
+  }
+  if ("const" in s) { const literal = JSON.stringify(s.const); return literal.length <= 40 ? literal : typeof s.const; }
   const variants = s.anyOf ?? s.oneOf;
   if (Array.isArray(variants) && variants.length > 0) return [...new Set(variants.map((v: unknown) => typeOf(v, depth)))].join(" | ");
+  if (Array.isArray(s.type)) {
+    const types = s.type.filter((t: unknown) => typeof t === "string" && t !== "null");
+    if (types.length > 1) return [...new Set(types.map((t: string) => typeOf({ ...s, type: t }, depth)))].join(" | ");
+  }
   const type = Array.isArray(s.type) ? s.type.find((t: string) => t !== "null") : s.type;
   switch (type) {
     case "string": return "string";
@@ -109,9 +168,7 @@ function typeOf(schema: unknown, depth: number): string {
       const props = s.properties && typeof s.properties === "object" ? Object.entries(s.properties as Record<string, unknown>) : [];
       if (props.length === 0) return type === "object" || depth === 0 ? (depth === 0 ? "{}" : "object") : "unknown";
       if (depth >= 3) return "object";
-      const required = new Set(Array.isArray(s.required) ? s.required : []);
-      const fields = props.map(([key, value]) => `${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}${required.has(key) ? "" : "?"}: ${typeOf(value, depth + 1)}`);
-      return `{ ${fields.join("; ")} }`;
+      return `{ ${fieldsOf(s, depth)!.join("; ")} }`;
     }
     default: return "unknown";
   }

@@ -9,8 +9,8 @@
  */
 
 import type { AcpContent } from "./acp.ts";
-import { CALL_TOOL, type BridgeTool, type McpContent } from "./bridge.ts";
-import { bridgeNote, toolRef } from "./profile.ts";
+import { CALL_TOOL, toolRef, type BridgeTool, type McpContent } from "./bridge.ts";
+import { bridgeNote } from "./profile.ts";
 import type { ImageContent, Msg, SystemMsg, TextContent, ToolResultMsg } from "./types.ts";
 
 const cache = new WeakMap<object, string>();
@@ -218,7 +218,7 @@ export function toolNote(added: readonly BridgeTool[], removed: readonly string[
   const lines = ["<tools_changed>"];
   if (added.length > 0) {
     lines.push(`New tools are available. Call them inside run_typescript through ${toolRef(CALL_TOOL)}({ name: ..., arguments: {...} }):`);
-    for (const tool of added) lines.push(`- ${tool.hostName}: ${tool.description.replace(/\s+/g, " ").slice(0, 300)}\n  schema: ${JSON.stringify(tool.inputSchema)}`);
+    for (const tool of added) lines.push(`- ${tool.hostName}: ${tool.description.replace(/\s+/g, " ").replace(/</g, "‹").replace(/>/g, "›").slice(0, 300)}\n  schema: ${JSON.stringify(tool.inputSchema)}`);
   }
   if (removed.length > 0) lines.push(`These tools are no longer available; do not call them: ${removed.join(", ")}`);
   lines.push("</tools_changed>\n");
