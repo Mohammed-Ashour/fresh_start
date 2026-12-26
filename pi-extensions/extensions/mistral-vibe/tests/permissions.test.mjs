@@ -162,6 +162,7 @@ test("the staged profile and environment keep Vibe's tools off and never auto-ap
   const env = box.events("initialize")[0].env;
   assert.equal(env.APPROVAL, "ask");
   assert.equal(env.AUTO_APPROVE, "false");
+  assert.equal(env.MINIMAL_HARNESS, "true", "Vibe's stock guidance and self-help plugins stay out of the prompt");
   const [agentDir] = JSON.parse(env.VIBE_AGENT_PATHS);
   const profile = readFileSync(join(agentDir, "pi-bridge.toml"), "utf8");
   assert.match(profile, /enabled_tools = \[\s*"pi_\*",\s*"mcp_pi\.\*",\s*\]/);
