@@ -120,7 +120,7 @@ function resultTag(message: ToolResultMsg): string {
  * with tool calls and results kept as structured tags and images as real image blocks. `tools` are
  * the host tools Vibe can call directly (the ones it listed from the bridge).
  */
-export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], tools: readonly BridgeTool[], render: SystemRenderer = renderSystemUpdate): void {
+export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], tools: readonly BridgeTool[], render: SystemRenderer = renderSystemUpdate, composed = false): void {
   builder.text(bridgeNote(tools));
   if (systemPrompt.trim()) {
     builder.text(`<system_instructions>\n${systemPrompt.trim()}\n</system_instructions>\n\n`);
@@ -141,7 +141,26 @@ export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], s
     }
     builder.text("</conversation_so_far>\n\n");
   }
-  renderDelta(builder, trailing, render);
+  // A composed prompt already holds every system message's current state, so none is sent again
+  // (an older patch sent after it would look like the latest value). Without a composer the prompt is
+  // only the first message's text: skip what it contains and send later updates in order.
+  const fresh = trailing.filter((m) => !(m.role === "system" && (composed || reflectedIn(m, systemPrompt))));
+  renderDelta(builder, fresh, render);
+}
+
+/**
+ * For a host without a composed prompt: whether a system message is already in the prompt (its
+ * first message is). Without this, the first prompt of every new session carried the system prompt
+ * twice: once inside <system_instructions> and again as <system_update>. A message with only
+ * removed (null) sections has no text to match and is still sent.
+ */
+function reflectedIn(message: SystemMsg, systemPrompt: string): boolean {
+  const prompt = systemPrompt.trim();
+  if (!prompt) return false;
+  const parts = [textOf(message.content), ...Object.values(message.sections ?? {}).filter((v): v is string => typeof v === "string")]
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length > 0 && parts.every((part) => prompt.includes(part));
 }
 
 /** Renders a mid-conversation system message (content plus changed or removed prompt sections). */

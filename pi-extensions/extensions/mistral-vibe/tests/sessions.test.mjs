@@ -2,7 +2,7 @@
 // fork/resume, a real replay keeps tool calls structured. Plus images and Vibe compaction.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { call, collect, core, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
+import { call, collect, core, host, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
 
 const until = async (check, ms = 10000) => {
   const end = Date.now() + ms;
@@ -215,4 +215,63 @@ test("a replay lists only tools Vibe listed and that are unchanged", () => {
   // Listed read+grep; now grep is gone, read changed, edit is new: nothing stays direct.
   assert.deepEqual(core.directTools([read, grep], [readChanged, edit]).map((t) => t.name), []);
   assert.deepEqual(core.directTools([read, grep], [read, edit]).map((t) => t.name), ["read"]);
+});
+
+test("a new session sends the system prompt once, not again as a system update", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  await call(vibe, model(), [system("SYSTEM-PROMPT-ONCE"), user("hi")]);
+  const prompt = box.events("prompt")[0].text;
+  assert.equal(prompt.split("SYSTEM-PROMPT-ONCE").length - 1, 1, "the system prompt appears exactly once");
+  assert.doesNotMatch(prompt, /<system_update>/);
+  assert.match(prompt, /<system_instructions>\nSYSTEM-PROMPT-ONCE/);
+});
+
+test("a replay does not repeat a system patch that the composed prompt already holds", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const sys = system("BASE-PROMPT");
+  const a = user("one");
+  const r1 = await call(vibe, m, [sys, a]);
+  const patch = { role: "system", content: "", sections: { rules: "<rules>PATCHED-RULE</rules>" }, timestamp: Date.now() };
+  // An edited earlier answer forces a rebuild with the patch in the trailing messages.
+  const edited = { ...r1.message, content: [{ type: "text", text: "something else" }] };
+  await call(vibe, m, [sys, a, edited, patch, user("two")]);
+  const replay = box.events("prompt").at(-1).text;
+  assert.match(replay, /<system_instructions>[\s\S]*PATCHED-RULE[\s\S]*<\/system_instructions>/);
+  assert.equal(replay.split("PATCHED-RULE").length - 1, 1, "the patch is not sent a second time");
+});
+
+test("without a composed prompt from the host, later system updates are still sent on a rebuild", async (t) => {
+  const box = sandbox(t);
+  const { getCurrentSystemPrompt, ...noComposer } = host;
+  const vibe = makeCore(t, box, { spare: false }, noComposer);
+  const m = model();
+  const sys = system("BASE-ONLY");
+  const a = user("one");
+  const r1 = await call(vibe, m, [sys, a]);
+  const patch = { role: "system", content: "", sections: { rules: "<rules>LATE-RULE</rules>" }, timestamp: Date.now() };
+  const edited = { ...r1.message, content: [{ type: "text", text: "something else" }] };
+  await call(vibe, m, [sys, a, edited, patch, user("two")]);
+  const replay = box.events("prompt").at(-1).text;
+  assert.equal(replay.split("BASE-ONLY").length - 1, 1);
+  assert.match(replay, /<system_update>[\s\S]*LATE-RULE/);
+});
+
+test("a section patched twice before a rebuild is not resent with its older value", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const sys = system("BASE-PROMPT");
+  const a = user("one");
+  const r1 = await call(vibe, m, [sys, a]);
+  const first = { role: "system", content: "", sections: { model: "<model>MODEL-A</model>" }, timestamp: Date.now() };
+  const second = { role: "system", content: "", sections: { model: "<model>MODEL-B</model>" }, timestamp: Date.now() };
+  const edited = { ...r1.message, content: [{ type: "text", text: "something else" }] };
+  await call(vibe, m, [sys, a, edited, first, second, user("two")]);
+  const replay = box.events("prompt").at(-1).text;
+  assert.match(replay, /<system_instructions>[\s\S]*MODEL-B[\s\S]*<\/system_instructions>/);
+  assert.doesNotMatch(replay, /MODEL-A/, "the overridden value never reaches Vibe");
+  assert.doesNotMatch(replay, /<system_update>/);
 });

@@ -93,12 +93,13 @@ export function hostStopReason(stopReason: string): "stop" | "length" {
   return stopReason === "max_tokens" ? "length" : "stop";
 }
 
-function systemPromptOf(host: HostApi, messages: readonly Msg[]): string {
+/** The system prompt to send, and whether the host composed it from every system message. */
+function systemPromptOf(host: HostApi, messages: readonly Msg[]): { systemPrompt: string; systemPromptComposed: boolean } {
   if (host.getCurrentSystemPrompt) {
-    try { return host.getCurrentSystemPrompt(messages); } catch { /* fall through */ }
+    try { return { systemPrompt: host.getCurrentSystemPrompt(messages), systemPromptComposed: true }; } catch { /* fall through */ }
   }
   const first = messages.find((m) => m.role === "system");
-  return first ? textOf(first.content) : "";
+  return { systemPrompt: first ? textOf(first.content) : "", systemPromptComposed: false };
 }
 
 export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCore {
@@ -234,7 +235,7 @@ export function createVibeCore(host: HostApi, options: CoreOptions = {}): VibeCo
         (heartbeat as { unref?: () => void }).unref?.();
       }
       const result = await pool.turn({
-        key, messages, model: model.id, thinking, mode, tools, systemPrompt: systemPromptOf(host, messages), signal: streamOptions.signal, oneShot,
+        key, messages, model: model.id, thinking, mode, tools, ...systemPromptOf(host, messages), signal: streamOptions.signal, oneShot,
         onText: (delta) => append("text", delta),
         onThinking: (delta) => append("thinking", delta),
         onStage: (next, detail) => setStage(next, detail),
