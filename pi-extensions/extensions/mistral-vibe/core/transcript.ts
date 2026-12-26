@@ -65,34 +65,54 @@ export function textOf(content: string | readonly (TextContent | ImageContent | 
   return content.filter((b): b is TextContent => b.type === "text").map((b) => b.text).join("\n");
 }
 
-/** Builds ACP prompt content: consecutive text is merged, images become real image blocks when allowed. */
 /** Vibe 3.2.9 refuses an ACP prompt with more images than this (`MAX_IMAGES_PER_MESSAGE`, "Too many images"). */
 export const MAX_PROMPT_IMAGES = 8;
+/** Vibe 3.2.9's other per-image checks (vibe/acp/image_blocks.py): type, base64 and decoded size. */
+const VIBE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const MAX_IMAGE_BYTES = 7.5 * 1024 * 1024;
+
+/** Why Vibe would refuse this image block, or undefined when it accepts it. */
+function imageProblem(block: { mimeType: string; data: string }): string | undefined {
+  if (!VIBE_IMAGE_TYPES.has(block.mimeType)) return `its type ${block.mimeType} is not supported`;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(block.data) || block.data.length % 4 !== 0) return "its data is not valid base64";
+  const bytes = (block.data.length / 4) * 3 - (block.data.endsWith("==") ? 2 : block.data.endsWith("=") ? 1 : 0);
+  if (bytes > MAX_IMAGE_BYTES) return "it is larger than 7.5 MB";
+  return undefined;
+}
 
 /**
- * Keep at most `max` images in one prompt: the most recent ones. Older images become a short text
- * note, so a replayed conversation with many screenshots still reaches Vibe instead of failing
- * every turn with "Too many images: N > 8".
+ * Make a prompt acceptable to Vibe: an image Vibe would refuse (type, base64, size) becomes a short
+ * note, and of the rest only the `max` most recent are kept, older ones noted. Without this, one bad
+ * or one-too-many image in a replayed conversation failed every turn ("Too many images: 17 > 8").
  */
 export function capImages(blocks: readonly AcpContent[], max = MAX_PROMPT_IMAGES): AcpContent[] {
-  const total = blocks.filter((b) => b.type === "image").length;
-  if (total <= max) return [...blocks];
-  let drop = total - max;
+  const notes = new Map<number, string>();
+  const valid: number[] = [];
+  blocks.forEach((block, i) => {
+    if (block.type !== "image") return;
+    const problem = imageProblem(block);
+    if (problem) notes.set(i, `[image left out: ${problem}]`);
+    else valid.push(i);
+  });
+  for (const i of valid.slice(0, Math.max(0, valid.length - max))) {
+    notes.set(i, `[earlier image left out: Vibe accepts at most ${max} images per message]`);
+  }
+  if (notes.size === 0) return [...blocks];
   const out: AcpContent[] = [];
-  for (const block of blocks) {
-    if (block.type === "image" && drop > 0) {
-      drop--;
-      const note = `[earlier image left out: Vibe accepts at most ${max} images per message]`;
+  blocks.forEach((block, i) => {
+    const note = notes.get(i);
+    if (note) {
       const last = out.at(-1);
       if (last?.type === "text") last.text += `\n${note}\n`;
       else out.push({ type: "text", text: `${note}\n` });
-      continue;
+      return;
     }
     out.push(block.type === "text" ? { ...block } : block);
-  }
+  });
   return out;
 }
 
+/** Builds ACP prompt content: consecutive text is merged, images become real image blocks when allowed. */
 export class PromptBuilder {
   readonly blocks: AcpContent[] = [];
   private readonly images: boolean;
