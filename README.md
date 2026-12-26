@@ -1,4 +1,4 @@
-# fresh_start
+# toolkits
 
 `./setup` sets up a new Mac for development and installs the [Pi](https://pi.dev) coding agent with the extensions, skills and Pi Roam plugins kept in this repository. Every item it can install is one row in [`lib/catalog.tsv`](lib/catalog.tsv).
 
@@ -9,7 +9,7 @@
 Clone this repository, then run:
 
 ```bash
-cd fresh_start
+cd toolkits
 ./setup
 ```
 
