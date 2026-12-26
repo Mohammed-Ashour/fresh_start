@@ -232,6 +232,11 @@ export class Bridge {
     });
   }
 
+  /** Whether the bridge currently offers a tool of this name (a host tool or one of its meta tools). */
+  offers(name: string): boolean {
+    return this.advertised().some((tool) => tool.name === name);
+  }
+
   private advertised(): { name: string; description: string; inputSchema: Record<string, unknown> }[] {
     const secs = Math.round(this.escalateAfterMs / 1000);
     return [

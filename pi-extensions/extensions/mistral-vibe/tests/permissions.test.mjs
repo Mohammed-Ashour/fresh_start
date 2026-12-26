@@ -72,6 +72,19 @@ test("a non-bridge tool is refused, by title and when its structured name contra
   assert.equal(textOf(third.message), "spoof:reject_once", "_meta.tool_name decides over the title");
 });
 
+test("a title-only request is approved only for a tool the bridge offers", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  // A native tool whose free-text title happens to look like a bridge tool (no structured name sent).
+  const a = user("go PERMIT_TITLE:pi_rm+-rf+~");
+  const first = await call(vibe, m, [sys, a]);
+  assert.equal(textOf(first.message), "title:reject_once");
+  const b = user("go PERMIT_TITLE:Run+mcp_pi.not_a_host_tool");
+  const second = await call(vibe, m, [sys, a, first.message, b]);
+  assert.equal(textOf(second.message), "title:reject_once");
+});
+
 test("the title matcher", () => {
   for (const title of ["mcp_pi.read", "Run mcp_pi.read", "Running mcp_pi.read", "Waiting for approval to run mcp_pi.read", "Approve mcp_pi.read", "pi_read"]) {
     assert.equal(core.bridgeToolFromTitle(title), "read", title);
