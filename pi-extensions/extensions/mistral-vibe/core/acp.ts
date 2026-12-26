@@ -65,9 +65,12 @@ export class AcpError extends Error {
 }
 
 export class AcpClosedError extends Error {
-  constructor(message = "vibe-acp exited") {
+  /** The process's exit code, when it exited with one. */
+  code: number | null;
+  constructor(message = "vibe-acp exited", code: number | null = null) {
     super(message);
     this.name = "AcpClosedError";
+    this.code = code;
   }
 }
 
@@ -132,6 +135,7 @@ export class AcpConnection {
         this.exited = true;
         const error = new AcpClosedError(
           `vibe-acp exited (${signal ?? `code ${code}`})${this.stderr ? `: ${lastLine(this.stderr)}` : ""}`,
+          code,
         );
         for (const [id, entry] of this.pending) {
           this.pending.delete(id);

@@ -18,9 +18,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { aliases, directInterpreter, launcher } from "./direct.ts";
 import { join } from "node:path";
-import { AcpConnection, abortError, type AcpConfigOption, type AcpContent, type AcpPromptResult, type AcpUpdate } from "./acp.ts";
+import { aliases, DIRECT_GATE_EXIT, directInterpreter, launcher } from "./direct.ts";
+
+const DIRECT_GATE_MESSAGE = "Direct mode stopped this turn before a model request with unexpected tools was sent (nothing from that request ran). The next turn uses the normal mode.";
+import { AcpClosedError, AcpConnection, abortError, type AcpConfigOption, type AcpContent, type AcpPromptResult, type AcpUpdate } from "./acp.ts";
 import {
   Bridge, bridgeToolOf, metaToolName, toolFingerprint, type BridgeResult, type BridgeTool, type McpContent, type Park, type ToolCallInfo,
 } from "./bridge.ts";
@@ -56,6 +58,8 @@ export type Stage = "starting" | "thinking" | "replying" | "tool" | "blocked" | 
 const PERMISSION_LOOKUP_MS = 1_000;
 
 export interface PoolOptions {
+  /** Python source run in place of the direct-mode launcher (tests). */
+  directLauncher?: string;
   command?: string;
   args?: readonly string[];
   env?: NodeJS.ProcessEnv;
@@ -272,6 +276,8 @@ export class VibePool {
     } else {
       this.steer = (raw as SteerMode | undefined) || "inline";
     }
+    const direct = this.env.MISTRAL_VIBE_DIRECT?.trim();
+    if (direct && direct !== "1" && direct !== "0") this.warn(`MISTRAL_VIBE_DIRECT="${direct}" is not 1 or 0; direct mode stays off.`);
   }
 
   private warn(message: string): void {
@@ -303,10 +309,10 @@ export class VibePool {
 
   private directFailed = false;
 
-  private fallback(): void {
+  private fallback(reason: string): void {
     if (this.directFailed) return;
     this.directFailed = true;
-    this.warn("Direct MCP unavailable. Expected Vibe 3.2.9 and harness 0.1.53 with a compatible Python entrypoint. Using programmatic MCP.");
+    this.warn(`${reason} Using the normal mode for the rest of this session; unset MISTRAL_VIBE_DIRECT to stop trying direct mode.`);
   }
 
   private async startProc(): Promise<Proc> {
@@ -316,7 +322,8 @@ export class VibePool {
       return proc;
     } catch (error) {
       if (!proc.direct || this.closed) throw error;
-      this.fallback();
+      const tail = proc.conn.stderrTail?.trim().split("\n").at(-1);
+      this.fallback(`Direct mode could not start (it needs Vibe 3.2.9 and harness 0.1.53)${tail ? `: ${tail}` : "."}`);
       return this.startProc();
     }
   }
@@ -326,13 +333,13 @@ export class VibePool {
     if (!command) throw new Error("vibe-acp was not found. Install Mistral Vibe, put vibe-acp on PATH or ~/.local/bin, or set VIBE_ACP_BIN.");
     const requested = this.env.MISTRAL_VIBE_DIRECT === "1" && !this.directFailed;
     const python = requested && !this.options.args?.length ? directInterpreter(command) : undefined;
-    if (requested && !python) this.fallback();
+    if (requested && !python) this.fallback("Direct mode needs vibe-acp as a Python console script (a uv or pip install of Mistral Vibe).");
     const home = this.stagedHome();
     const cwd = makeTempDir("cwd");
     let proc!: Proc;
     const conn = new AcpConnection({
       command: python ?? command,
-      args: python ? ["-I", "-B", "-c", launcher] : this.options.args,
+      args: python ? ["-I", "-B", "-c", this.options.directLauncher ?? launcher] : this.options.args,
       cwd,
       env: vibeEnv(this.env, home),
       onUpdate: (sessionId, update) => this.onUpdate(sessionId, update),
@@ -374,11 +381,26 @@ export class VibePool {
     const crashed = !proc.dead;
     proc.dead = true;
     this.log("exit", { code, signal });
+    // Exit 78 is direct mode's dispatch gate: a model request offered tools other than Pi's. The same
+    // mismatch would repeat on every turn, so switch the pool to the normal mode and stop the idle
+    // direct-mode processes (spare, prewarmed) so the next turn starts in the normal mode.
+    const gate = proc.direct && code === DIRECT_GATE_EXIT;
+    if (gate) {
+      this.fallback("Direct mode stopped a model request whose tools did not match Pi's tools.");
+      for (const other of this.procs) {
+        if (other === proc || !other.direct || other.dead) continue;
+        const busy = [...this.workers.values()].some((w) => w.proc === other && w.prompt && !w.prompt.done);
+        if (!busy) void this.killProc(other);
+      }
+      if (this.warmValue && ("proc" in this.warmValue ? this.warmValue.proc : this.warmValue).direct) this.dropSpare(this.warmValue, new Error("direct mode off"));
+    }
     for (const worker of this.workers.values()) {
       if (worker.proc !== proc) continue;
       if (worker.prompt && !worker.prompt.done) {
         worker.prompt.done = true;
-        worker.prompt.error = new Error(`vibe-acp exited (${signal ?? `code ${code}`})${proc.conn.stderrTail ? `: ${proc.conn.stderrTail.trim().split("\n").at(-1)}` : ""}`);
+        worker.prompt.error = gate
+          ? new Error(DIRECT_GATE_MESSAGE)
+          : new Error(`vibe-acp exited (${signal ?? `code ${code}`})${proc.conn.stderrTail ? `: ${proc.conn.stderrTail.trim().split("\n").at(-1)}` : ""}`);
       }
       this.wakeAll(worker);
     }
@@ -813,7 +835,11 @@ export class VibePool {
     worker.buffered = [];
     worker.proc.conn.request<AcpPromptResult>("session/prompt", { sessionId: worker.sessionId, prompt: blocks }).then(
       (result) => { state.result = result; },
-      (error) => { state.error = error instanceof Error ? error : new Error(String(error)); },
+      (error) => {
+        state.error = worker.proc.direct && error instanceof AcpClosedError && error.code === DIRECT_GATE_EXIT
+          ? new Error(DIRECT_GATE_MESSAGE)
+          : error instanceof Error ? error : new Error(String(error));
+      },
     ).finally(() => {
       state.done = true;
       this.wakeAll(worker);

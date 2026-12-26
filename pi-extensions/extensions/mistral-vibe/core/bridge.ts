@@ -276,7 +276,7 @@ export class Bridge {
     let callArgs = args;
     if (name === CALL_TOOL) {
       const wanted = typeof args.name === "string" ? args.name.replace(/^(tools\.)?(mcp_pi\.|pi_)/, "") : "";
-      if (this.direct) tool = this.registry.find(t => t.hostName === args.name);
+      if (this.direct) tool = this.registry.find(t => t.hostName === args.name || t.name === args.name);
       tool ??= this.registry.find((t) => t.hostName === wanted || t.name === wanted);
       const inner = args.arguments;
       callArgs = inner && typeof inner === "object" && !Array.isArray(inner) ? (inner as Record<string, unknown>) : {};
