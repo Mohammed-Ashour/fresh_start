@@ -13,13 +13,20 @@ def esc(value):
     return html.escape(str(value), quote=True)
 
 
+def code_lines(code):
+    """Source lines split on newlines only. str.splitlines() also splits on form feeds and
+    Unicode separators, which would shift every later line number."""
+    lines = code.replace('\r\n', '\n').split('\n')
+    return lines[:-1] if lines and lines[-1] == '' else lines
+
+
 def text(value):
     return '<p>' + esc(value).replace('\n', '<br>') + '</p>'
 
 
-def require_string(obj, key):
+def require_string(obj, key, where=''):
     if not isinstance(obj.get(key), str) or not obj[key].strip():
-        raise ValueError(f'{key} must be a nonempty string')
+        raise ValueError(f'{where}{key} must be a nonempty string')
 
 
 def validate(data):
@@ -33,63 +40,69 @@ def validate(data):
     if not isinstance(theme, str) or theme not in THEMES:
         raise ValueError('theme must be one of the bundled theme names')
     ids = set()
-    for finding in data['findings']:
+    for number, finding in enumerate(data['findings']):
+        where = f'findings[{number}]'
         if not isinstance(finding, dict):
-            raise ValueError('each finding must be an object')
+            raise ValueError(f'{where} must be an object')
+        if isinstance(finding.get('id'), str) and finding['id'].strip():
+            where += f' ({finding["id"]})'
+        where += ': '
         for key in ('id', 'title', 'severity', 'classification', 'comment',
                     'evidence', 'recommendation', 'verification'):
-            require_string(finding, key)
+            require_string(finding, key, where)
         if finding['id'] in ids:
-            raise ValueError('finding IDs must be unique')
+            raise ValueError(where + 'finding IDs must be unique')
         ids.add(finding['id'])
         if not isinstance(finding.get('excerpts'), list):
-            raise ValueError('excerpts must be a list, possibly empty')
-        for excerpt in finding['excerpts']:
+            raise ValueError(where + 'excerpts must be a list, possibly empty')
+        for index, excerpt in enumerate(finding['excerpts']):
+            at = f'{where}excerpts[{index}]: '
             if not isinstance(excerpt, dict):
-                raise ValueError('each excerpt must be an object')
+                raise ValueError(at + 'must be an object')
             for key in ('path', 'code'):
-                require_string(excerpt, key)
+                require_string(excerpt, key, at)
             if type(excerpt.get('start_line')) is not int or excerpt['start_line'] < 1:
-                raise ValueError('start_line must be a positive integer')
+                raise ValueError(at + 'start_line must be a positive integer')
             highlights = excerpt.get('highlight_lines', [])
             affected = excerpt.get('affected_lines', [])
             for key in ('context_label', 'relationship'):
                 if key in excerpt:
-                    require_string(excerpt, key)
+                    require_string(excerpt, key, at)
             if not isinstance(highlights, list) or not isinstance(affected, list):
-                raise ValueError('highlight_lines and affected_lines must be lists')
-            end = excerpt['start_line'] + len(excerpt['code'].splitlines())
+                raise ValueError(at + 'highlight_lines and affected_lines must be lists')
+            end = excerpt['start_line'] + len(code_lines(excerpt['code']))
             if any(type(n) is not int or not excerpt['start_line'] <= n < end
                    for n in highlights + affected):
-                raise ValueError('highlight_lines and affected_lines must reference lines inside their excerpt')
+                raise ValueError(at + 'highlight_lines and affected_lines must reference lines inside their excerpt')
             total = excerpt.get('total_lines')
             if total is not None and (type(total) is not int or total < end - 1):
-                raise ValueError('total_lines must include the complete excerpt')
+                raise ValueError(at + 'total_lines must include the complete excerpt')
         if not finding['excerpts']:
-            require_string(finding, 'source_unavailable')
+            require_string(finding, 'source_unavailable', where)
         proposal = finding.get('proposed_code')
         if proposal is not None and (not isinstance(proposal, str) or not proposal.strip()):
-            raise ValueError('proposed_code must be nonempty text or null')
+            raise ValueError(where + 'proposed_code must be nonempty text or null')
         if proposal is None:
-            require_string(finding, 'code_unavailable')
+            require_string(finding, 'code_unavailable', where)
         diagrams = finding.get('diagrams', [])
         if not isinstance(diagrams, list):
-            raise ValueError('diagrams must be a list')
-        for diagram in diagrams:
+            raise ValueError(where + 'diagrams must be a list')
+        for index, diagram in enumerate(diagrams):
+            at = f'{where}diagrams[{index}]: '
             if not isinstance(diagram, dict):
-                raise ValueError('each diagram must be an object')
+                raise ValueError(at + 'must be an object')
             for key in ('title', 'caption'):
-                require_string(diagram, key)
+                require_string(diagram, key, at)
             steps = diagram.get('steps')
             if not isinstance(steps, list) or not 2 <= len(steps) <= 8:
-                raise ValueError('a flow diagram needs 2 to 8 ordered steps')
+                raise ValueError(at + 'a flow diagram needs 2 to 8 ordered steps')
             if any(not isinstance(s, str) or not s.strip() or len(s) > 60 for s in steps):
-                raise ValueError('diagram steps must contain 1 to 60 characters')
+                raise ValueError(at + 'diagram steps must contain 1 to 60 characters')
 
 
 def code_block(code, start=1, highlights=(), prefix='', finding_anchor='', affected=()):
     lines = []
-    for number, line in enumerate(code.splitlines(), start):
+    for number, line in enumerate(code_lines(code), start):
         marked = number in highlights
         related = number in affected and not marked
         ident = f' id="{prefix}-L{number}"' if prefix else ''
@@ -107,31 +120,43 @@ def code_block(code, start=1, highlights=(), prefix='', finding_anchor='', affec
     return '<pre tabindex="0" aria-label="Code excerpt"><code>' + ''.join(lines) + '</code></pre>'
 
 
+def wrap_step(step, width=32):
+    """Step text in lines of at most `width` characters; a longer word is broken."""
+    words = []
+    for word in step.split():
+        words += [word[i:i + width] for i in range(0, len(word), width)]
+    wrapped, current = [], ''
+    for word in words:
+        if current and len(current) + len(word) + 1 > width:
+            wrapped.append(current)
+            current = word
+        else:
+            current = (current + ' ' + word).strip()
+    wrapped.append(current)
+    return wrapped
+
+
 def diagram_html(diagram):
     # A vertical sequence, never a claim of branching or measured performance.
-    height = len(diagram['steps']) * 90 - 20
+    # Each box grows with its text (two lines fit the base height), so no text leaves its box.
+    lines = [wrap_step(step) for step in diagram['steps']]
+    boxes = [24 + 17 * max(len(wrapped), 2) for wrapped in lines]
+    height = sum(boxes) + 32 * (len(boxes) - 1) + 12
     description = diagram['title'] + ': ' + ' → '.join(diagram['steps'])
     parts = [f'<svg viewBox="0 0 360 {height}" role="img" '
              f'aria-label="{esc(description)}">',
              f'<title>{esc(diagram["title"])}</title>']
-    for index, step in enumerate(diagram['steps']):
-        y = index * 90 + 5
+    y = 5
+    for index, (wrapped, box) in enumerate(zip(lines, boxes)):
         parts.append(f'<g class="gstep-{index % len(GRAPH_TOKENS)}">')
-        parts.append(f'<rect x="5" y="{y}" width="350" height="58" rx="4"/>')
-        words, wrapped, current = step.split(), [], ''
-        for word in words:
-            if len(current) + len(word) + 1 > 32 and current:
-                wrapped.append(current)
-                current = word
-            else:
-                current = (current + ' ' + word).strip()
-        wrapped.append(current)
+        parts.append(f'<rect x="5" y="{y}" width="350" height="{box}" rx="4"/>')
         for offset, line in enumerate(wrapped):
             parts.append(f'<text x="180" y="{y + 23 + offset * 17}" '
                          f'text-anchor="middle">{esc(line)}</text>')
         parts.append('</g>')
-        if index < len(diagram['steps']) - 1:
-            parts.append(f'<path d="M180 {y+60} v23 m-5 -5 l5 5 5 -5"/>')
+        if index < len(lines) - 1:
+            parts.append(f'<path d="M180 {y+box+2} v23 m-5 -5 l5 5 5 -5"/>')
+        y += box + 32
     parts.append('</svg>')
     return ('<figure><h4>' + esc(diagram['title']) + '</h4>' + ''.join(parts)
             + '<figcaption>' + esc(diagram['caption']) + '</figcaption></figure>')
@@ -240,7 +265,7 @@ def copy_text(finding, *, revision=None, limitations=None):
     if not finding['excerpts']:
         parts.append(finding['source_unavailable'])
     for excerpt in finding['excerpts']:
-        end = excerpt['start_line'] + len(excerpt['code'].splitlines()) - 1
+        end = excerpt['start_line'] + len(code_lines(excerpt['code'])) - 1
         parts.append(f'#### {excerpt["path"]}:{excerpt["start_line"]}-{end}')
         if excerpt.get('context_label'):
             parts.append(excerpt['context_label'])
@@ -547,7 +572,7 @@ button:hover { filter: brightness(.94); }
 
 def source_html(excerpt, prefix, comment_anchor):
     start = excerpt['start_line']
-    end = start + len(excerpt['code'].splitlines()) - 1
+    end = start + len(code_lines(excerpt['code'])) - 1
     total = excerpt.get('total_lines')
     location = f'Lines {start}-{end}' + (f' of {total}' if total else '')
     before = f'<div class="omitted">Lines 1-{start - 1} not shown</div>' if start > 1 else ''

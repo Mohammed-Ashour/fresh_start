@@ -666,15 +666,15 @@ pi_run() {
         fi
     else
         if [[ ! -d "$target_dir" ]]; then
-            mkdir -p "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }
+            mkdir -p "$target_dir" || { ui_row "✗" "$UI_RED" "$name" "cannot create folder" "$target_dir"; RESULT_FAILED+=("$name"); return 1; }
             # Pi Roam refuses a plugin folder that others can write to; a new one is private.
-            if kind_has_flag "$i" private; then chmod 700 "$target_dir" || { RESULT_FAILED+=("$name"); return 1; }; fi
+            if kind_has_flag "$i" private; then chmod 700 "$target_dir" || { ui_row "✗" "$UI_RED" "$name" "cannot make folder private" "$target_dir"; RESULT_FAILED+=("$name"); return 1; }; fi
         fi
         # Stage temp files in a hidden directory next to the target, outside the discovery root.
         # Verify same filesystem so mv stays an atomic rename, not copy+delete.
         local staging_dir
-        staging_dir="$(dirname "$target_dir")/.staging" || { RESULT_FAILED+=("$name"); return 1; }
-        mkdir -p "$staging_dir" || { RESULT_FAILED+=("$name"); return 1; }
+        staging_dir="$(dirname "$target_dir")/.staging" || { ui_row "✗" "$UI_RED" "$name" "cannot find staging folder" "$target_dir"; RESULT_FAILED+=("$name"); return 1; }
+        mkdir -p "$staging_dir" || { ui_row "✗" "$UI_RED" "$name" "cannot create staging folder" "$staging_dir"; RESULT_FAILED+=("$name"); return 1; }
         local target_dev staging_dev
         target_dev=$(stat -f %d "$target_dir" 2>/dev/null || stat -c %d "$target_dir" 2>/dev/null)
         staging_dev=$(stat -f %d "$staging_dir" 2>/dev/null || stat -c %d "$staging_dir" 2>/dev/null)
