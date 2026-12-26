@@ -18,6 +18,7 @@ Vibe's own tools are off. Every action Vibe takes runs as a host tool call (Pi's
 | Account checks on every turn | One background check per process. |
 | A fixed 120 ms wait on every tool call | Sibling tool calls are collected with `setImmediate` and at most 20 ms. |
 | Replays on cancel, tool changes and edits | Cancel keeps the session. Tool changes are announced in the next prompt. An edit at the latest message forks the Vibe session (`session/fork`). A replay is the last resort and is structured, not a text dump. |
+| The model hunts for the host's tools (Vibe 3.2.9 lists MCP tools only after a tool search): it tried `read`, `pi_read` and its refused builtins, then searched 2 to 3 times, about 5 wasted calls and 8 s per task | Every session starts with the exact `run_typescript` call form (`tools.mcp_pi.<name>(…)`) and a compact signature for each host tool, so its first call is a real one. See [BENCHMARK.md](BENCHMARK.md#against-plain-vibe). |
 | 6.1k fixed input tokens per call | Vibe's minimal system prompt profile: about 4.3k. |
 | Images dropped | Sent as ACP image content when Vibe supports it. |
 | Thinking level rounded up (`medium` became `high`) | Rounded down to the nearest level the model has. |

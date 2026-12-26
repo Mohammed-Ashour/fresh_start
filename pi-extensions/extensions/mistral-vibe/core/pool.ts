@@ -1214,7 +1214,7 @@ export class VibePool {
     const trailing = messages.slice(lastAssistant + 1);
     const builder = new PromptBuilder(proc.conn.supportsImages);
     if (history.some((m) => m.role !== "system")) this.stats.replays++;
-    renderReplay(builder, history, request.systemPrompt, trailing, this.render);
+    renderReplay(builder, history, request.systemPrompt, trailing, directTools(proc.bridge.listedTools, request.tools), this.render);
     worker.told = undefined;
     const note = this.toolChanges(worker, request.tools);
     if (note) builder.text(note);
@@ -1274,4 +1274,15 @@ function diff(after: Usage3, before: Usage3): Usage3 {
     output: Math.max(0, after.output - before.output),
     cacheRead: Math.max(0, after.cacheRead - before.cacheRead),
   };
+}
+
+/**
+ * The tools Vibe can call directly: what it listed from the bridge, minus tools since removed or
+ * changed (those reach it through the tools_changed note and call_tool). Before it lists, the
+ * registry it is about to list.
+ */
+export function directTools(listed: readonly BridgeTool[] | undefined, current: readonly BridgeTool[]): readonly BridgeTool[] {
+  if (!listed) return current;
+  const now = new Map(current.map((t) => [t.hostName, toolFingerprint(t)]));
+  return listed.filter((t) => now.get(t.hostName) === toolFingerprint(t));
 }

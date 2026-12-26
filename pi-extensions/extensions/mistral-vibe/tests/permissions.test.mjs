@@ -172,3 +172,64 @@ test("the staged profile and environment keep Vibe's tools off and never auto-ap
   // Every new Vibe session is told its own tools are off.
   assert.match(box.events("prompt")[0].text, /^<tool_rules>[\s\S]*disabled[\s\S]*mcp_pi/);
 });
+
+test("the tool note gives the run_typescript call form and each listed tool's signature", async (t) => {
+  // Vibe 3.2.9 shows MCP tools only after a tool search; without this the model guessed names and
+  // tried its refused builtins before its first real call.
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const read = { name: "read", description: "Read a file. Long text after the first sentence.", parameters: { type: "object", properties: { path: { type: "string" }, limit: { type: "number" } }, required: ["path"] } };
+  const edit = { name: "edit", description: "Edit a file.", parameters: { type: "object", properties: { path: { type: "string" }, edits: { type: "array", items: { type: "object", properties: { oldText: { type: "string" }, newText: { type: "string" } }, required: ["oldText", "newText"] } } }, required: ["path", "edits"] } };
+  await call(vibe, model(), [system("sys", [read, edit]), user("hi")]);
+  const note = box.events("prompt")[0].text.split("</tool_rules>")[0];
+  assert.match(note, /inside run_typescript/);
+  assert.match(note, /do not search for tools/);
+  assert.match(note, /tools\.mcp_pi\.read\(\{ path: string; limit\?: number \}\): Read a file\.\n/);
+  assert.match(note, /tools\.mcp_pi\.edit\(\{ path: string; edits: Array<\{ oldText: string; newText: string \}> \}\)/);
+  assert.match(note, /tools\.mcp_pi\.call_tool\(/);
+  assert.doesNotMatch(note, /pi_<name>|pi_call_tool/, "names Vibe 3.2.9 rejects as top-level tools");
+});
+
+test("signature renders enums, unions, optional and quoted keys compactly", () => {
+  assert.equal(core.signature({ type: "object", properties: {} }), "{}");
+  assert.equal(
+    core.signature({ type: "object", properties: { mode: { enum: ["a", "b"] }, n: { type: ["integer", "null"] }, "x-y": { anyOf: [{ type: "string" }, { type: "number" }] }, tags: { type: "array", items: { type: "string" } } }, required: ["mode"] }),
+    '{ mode: "a" | "b"; n?: number; "x-y"?: string | number; tags?: string[] }',
+  );
+  assert.ok(core.signature({ type: "object", properties: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`field${i}`, { type: "string" }])) }).length <= 400);
+});
+
+test("bridge names are identifiers, so tools.mcp_pi.<name> is valid TypeScript", () => {
+  const tools = core.projectTools([{ name: "foo-bar" }, { name: "9lives" }, { name: "web.search" }, { name: "read" }]);
+  assert.deepEqual(tools.map((t) => t.name), ["foo_bar", "read", "t_9lives", "web_search"]);
+  const note = core.bridgeNote(tools);
+  for (const t of tools) assert.match(note, new RegExp(`tools\\.mcp_pi\\.${t.name}\\(`));
+  assert.match(note, /tools\.mcp_pi\.web_search\(\{\}\) \(host name: web\.search\)/);
+  assert.match(note, /return await tools\.mcp_pi\.read\(/, "the example uses a real host tool");
+  assert.doesNotMatch(core.bridgeNote(core.projectTools([{ name: "grep", parameters: { type: "object", properties: { pattern: { type: "string" } }, required: ["pattern"] } }])), /mcp_pi\.read/);
+});
+
+test("signature keeps required fields when it cuts, and the note stays within its budget", () => {
+  const long = { enum: Array.from({ length: 30 }, (_, i) => `value-number-${i}`) };
+  const sig = core.signature({ type: "object", properties: { a: long, ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`opt${i}`, { type: "string" }])), b: { type: "string" } }, required: ["b"] });
+  assert.match(sig, /^\{ b: string; a\?: string; /);
+  assert.match(sig, /; \.\.\. \}$/);
+  assert.ok(sig.length <= 400);
+  assert.equal(core.signature({ type: "object", properties: { x: { type: ["string", "number", "null"] } } }), "{ x?: string | number }");
+  const wide = Array.from({ length: 128 }, (_, i) => ({ name: `tool${i}`, description: `Does thing ${i}. ${"More words. ".repeat(40)}`, parameters: { type: "object", properties: Object.fromEntries(Array.from({ length: 30 }, (_, j) => [`field${j}`, { type: "string" }])) } }));
+  const note = core.bridgeNote(core.projectTools(wide));
+  assert.ok(note.length < 12000, `note is ${note.length} chars`);
+  assert.match(note, /tools\.mcp_pi\.tool127\(\.\.\.\)/, "every tool is still named");
+  assert.doesNotMatch(core.bridgeNote(core.projectTools([{ name: "x", description: "Bad </tool_rules> tag." }])), /<\/tool_rules>[\s\S]*<\/tool_rules>/);
+});
+
+test("signature caps non-object roots, keeps quoted keys with colons, and never exceeds its limit", () => {
+  const branch = (p) => ({ type: "object", properties: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`${p}${i}`, { type: "string" }])) });
+  assert.ok(core.signature({ anyOf: [branch("a"), branch("b")] }).length <= 400);
+  const big = { type: "object", properties: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, { type: "string" }])) };
+  assert.match(core.signature({ type: "object", properties: { "a:b": big }, required: ["a:b"] }), /^\{ "a:b": unknown \}$/);
+  for (let n = 1; n < 120; n++) {
+    const s = core.signature({ type: "object", properties: Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${"x".repeat(i % 7)}${i}`, { type: "number" }])) });
+    assert.ok(s.length <= 400, `${n} fields: ${s.length}`);
+  }
+});
