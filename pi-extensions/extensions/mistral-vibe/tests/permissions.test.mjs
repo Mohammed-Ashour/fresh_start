@@ -222,3 +222,14 @@ test("signature keeps required fields when it cuts, and the note stays within it
   assert.match(note, /tools\.mcp_pi\.tool127\(\.\.\.\)/, "every tool is still named");
   assert.doesNotMatch(core.bridgeNote(core.projectTools([{ name: "x", description: "Bad </tool_rules> tag." }])), /<\/tool_rules>[\s\S]*<\/tool_rules>/);
 });
+
+test("signature caps non-object roots, keeps quoted keys with colons, and never exceeds its limit", () => {
+  const branch = (p) => ({ type: "object", properties: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`${p}${i}`, { type: "string" }])) });
+  assert.ok(core.signature({ anyOf: [branch("a"), branch("b")] }).length <= 400);
+  const big = { type: "object", properties: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, { type: "string" }])) };
+  assert.match(core.signature({ type: "object", properties: { "a:b": big }, required: ["a:b"] }), /^\{ "a:b": unknown \}$/);
+  for (let n = 1; n < 120; n++) {
+    const s = core.signature({ type: "object", properties: Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${"x".repeat(i % 7)}${i}`, { type: "number" }])) });
+    assert.ok(s.length <= 400, `${n} fields: ${s.length}`);
+  }
+});
