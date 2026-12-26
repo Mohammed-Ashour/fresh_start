@@ -1,9 +1,9 @@
 ---
-name: mo-presentation
-description: Build Mohamed's presentations as technical, story-driven, Excalidraw-style, sourced decks with purposeful visuals, delivered as an editable PowerPoint (.pptx). Use this whenever he asks for a presentation, deck, slides, a talk, a tech talk, a design review deck, a pitch, or wants to turn a doc, blog post, RFC or notes into slides, even if he does not say PowerPoint.
+name: presentation
+description: Build technical, story-driven, Excalidraw-style, sourced decks with purposeful visuals, delivered as editable PowerPoint (.pptx) files. Use whenever the user asks for a presentation, deck, slides, a talk, a tech talk, a design review deck, a pitch, or wants to turn a doc, blog post, RFC or notes into slides, even if they do not say PowerPoint.
 ---
 
-# Mo presentation
+# Presentation
 
 The output is always a .pptx file that opens and edits cleanly in PowerPoint on macOS, because the deck gets shared and other people will change it. Everything on a slide must be a native PowerPoint object (text box, shape, connector, chart, table). A picture of a diagram or chart defeats the purpose, since nobody can fix a typo in it. The one exception is an animated GIF that shows a change in motion (see Motion), and its editable native version stays in the appendix.
 
@@ -11,10 +11,10 @@ If a pptx skill is available in the session, load it and use its build mechanics
 
 ## Workflow
 
-1. Collect the material first: what he gave you, plus research for anything that describes the outside world.
+1. Collect the material first: what the user provided, plus research for anything that describes the outside world.
 2. Write the storyline as a list of slide titles. Check it reads as a story on its own before building anything.
 3. For each slide, decide whether a visual adds information. Use a chart, diagram or GIF only when it explains a comparison, mechanism or change; otherwise use a text-only slide.
-4. Write the text in his voice.
+4. Write the text for the intended speaker and audience.
 5. Attach sources.
 6. Build the .pptx, render it, look at every slide, fix what is broken.
 7. Deliver the .pptx. Mention anything left unsourced.
@@ -30,7 +30,7 @@ A deck is an argument told in order, not a container of topics. Default arc:
 3. The idea: the proposal or insight in one sentence
 4. How it works: 2 to 5 slides, each one step forward. In a deck about changes or an investigation, group each topic as problem, fix, and mechanism or tradeoff as needed, adding a dedicated technical background slide when a mechanism warrants its own slide (see Technical background slides)
 5. Proof: data, a real example, a before and after
-6. Tradeoffs: what this costs, where it does not fit. He values honest tradeoffs over selling, so do not skip this
+6. Tradeoffs: what this costs, where it does not fit. State limitations rather than selling the proposal.
 7. The ask or next step
 8. Takeaways: 2 to 4 main points on 1 slide, 2 at most, in a grid, each showing its change (see Takeaways and review)
 9. Review: the final presented slide, all main points on one screen, the ones that must stick
@@ -40,14 +40,14 @@ Adapt the arc to the deck. A short update does not need every beat.
 
 Rules that make it a story:
 - One message per slide. If a slide needs two titles, it is two slides.
-- Titles state the technical finding, mechanism or constraint, rather than a topic label or a conversational punchline. Examples: "Deferral releases worker slots but adds a resume path" and "Pod disruption protection prevents node consolidation". Reading only the titles should explain the investigation in order.
+- Titles state the technical finding, mechanism or constraint, rather than a topic label or a conversational punchline. Examples: "Pagination limits response size but adds requests" and "Caching avoids repeated reads but can return stale data". Reading only the titles should explain the investigation in order.
 - Show the measured problem in the first one or two slides. For a capacity/latency mismatch, show both quantities together. Label schematic activity as illustrative; aggregate CPU measurements do not identify idle individual nodes or prove safe removable capacity.
 - Each slide should raise the question the next one answers. Make the link between neighboring slides explicit in the prose or figure rather than relying on generic transition labels.
 - Detail that supports but does not advance the story goes into speaker notes or an appendix.
 
 ## Text
 
-Keep it simple and calm. The slide supports the speaker, it does not replace him.
+Keep it simple and calm. The slide supports the speaker, it does not replace them.
 
 - Title: one line, up to about 10 words.
 - Context line (optional): when used, a short, muted scope statement under the title that identifies the system, configuration, measurement window or dependency boundary. Avoid conversational lead-ins, rhetorical questions and sentences that repeat the title. When omitted, preserve essential scope in the body, figure labels or speaker notes, and do not leave a blank reserved band under the title.
@@ -71,11 +71,11 @@ Do not force text into labels such as "What we saw", "Why nodes stayed", "Differ
 
 Example:
 
-> Karpenter consolidation evaluates terminating or replacing nodes to reduce compute cost while preserving pod scheduling requirements.
+> Pagination splits a large query result into smaller responses that clients request separately.
 >
-> An active pod with `karpenter.sh/do-not-disrupt` excludes its node from consolidation. Frequent arrivals of protected pods can maintain this exclusion despite low CPU utilization.
+> A page-size limit bounds the number of records returned per request. Smaller pages reduce response size but require more requests to read the complete result.
 >
-> Removing protection permits more disruption and can cause retries. Memory, scratch-disk throughput and publication recovery must be evaluated before changing the policy.
+> Changing the page size affects latency, memory use and request count. Measure these together before choosing a limit.
 
 ### Show the command
 
@@ -89,22 +89,22 @@ Engineers trust a number more when they can see where it came from. Where possib
 
 ### Cutting slides
 
-- A slide that only says "this is broken and we do not know why" reads odd on its own and stalls the story. Unless he asks for it, put an open problem in the next-steps slide and the notes, with what we know so far.
-- If he says a slide feels weird, remove it rather than patch it, and check the slide before and after still connect.
+- A slide that only says "this is broken and we do not know why" reads odd on its own and stalls the story. Unless the user asks for it, put an open problem in the next-steps slide and the notes, with what we know so far.
+- If the user rejects a slide, remove it rather than patch it, and check the slide before and after still connect.
 
-### His voice
+### Technical voice
 
 For engineering presentations, use neutral, precise technical prose. The narrative comes from slide order; the sentences define mechanisms and explain causality rather than sound like a casual talk.
 
 - Use complete declarative sentences. Vary sentence length when needed to explain a condition or dependency.
-- Name the component and operation: "The triggerer polls pod status" rather than "We keep an eye on the pod". Use "I", "we" or "you" only when attribution or an instruction requires it, not as a default framing.
+- Name the component and operation: "The worker polls job status" rather than "We keep an eye on the job". Use "I", "we" or "you" only when attribution or an instruction requires it, not as a default framing.
 - Concrete over abstract: names the requirement, the budget, the timeline, the failure, instead of talking about "challenges".
 - Honest about limits and context. "It depends" is allowed when followed by what it depends on.
 - Dry humor is fine when it comes naturally. Never forced.
 - Never use em dashes. Use a period, a comma, or rewrite.
 - No corporate or brochure wording: leverage, unlock, seamless, robust, game changer, empower, cutting edge, journey.
 - No AI tells: "it's not X, it's Y" constructions, rule of three lists for rhythm, rhetorical question plus instant answer, "let's dive in", inflated significance.
-- No emojis unless he asks.
+- No emojis unless the user asks.
 
 If humanizer or unslop is available, apply it to slide text and notes as a final pass. Remove filler and artificial phrasing without replacing precise engineering language with conversational slogans or stripping out definitions and causal detail.
 
@@ -121,7 +121,7 @@ Every slide uses the same grid, so the eye always knows where to look. Values fo
 - Source line at y 6.95, full width, only when the slide has linked sources.
 - A visual sits inside its zone with air around it. It never fills the zone edge to edge.
 
-Build these as real slide layouts in the file, so he can add a slide in PowerPoint and get the same grid:
+Build these as real slide layouts in the file, so the user can add a slide in PowerPoint and get the same grid:
 
 | Layout | Placeholders | Use for |
 |---|---|---|
@@ -135,7 +135,7 @@ Build these as real slide layouts in the file, so he can add a slide in PowerPoi
 
 - Explanation placeholders use normal body-text paragraphs, not an alternating all-caps-label/body template. Numbered paragraphs may correspond to diagram steps.
 - Rebuild visuals at their actual column dimensions instead of shrinking a wide figure and making its labels unreadable. Recheck GIF callout spacing throughout the transition, not just at the endpoints.
-- Remove the default layouts he will not use. Remove empty visual placeholders on generated slides after placing the chart or diagram.
+- Remove unused default layouts. Remove empty visual placeholders on generated slides after placing the chart or diagram.
 
 ## Graphs and diagrams
 
@@ -166,7 +166,7 @@ Labels must never touch or cross each other, a bar edge, the axis or the slide g
 - No automatic chart title. A single-series chart in python-pptx and PowerPoint gets the series name as a title by default, so turn it off. The slide title carries the message.
 - Clean number formats: `0" s"`, `0.0" s"`, `0%`. Never a format that can render `11. s`.
 - Outside-end labels need headroom: set the value axis maximum to about 1.25 times the largest value, so the label of the longest bar stays inside the chart.
-- Stacked bars: label a segment only if it is at least about 8% of the axis. A smaller segment gets no label; put its value in the category name instead (`discover-tiles (sync, +0.3 s)`) or in the explanation.
+- Stacked bars: label a segment only if it is at least about 8% of the axis. A smaller segment gets no label; put its value in the category name instead (`setup`, with its measured duration) or in the explanation.
 - Horizontal bars read top to bottom in the order you list them (reverse the category axis), sorted so the focus is easy to find.
 - Category names short, about 25 characters at most. Long names collide with the plot; shorten them or move detail to the explanation.
 - Legend at the top only when there are two or more series, and never over the plot. Prefer direct labels.
@@ -177,7 +177,7 @@ Labels must never touch or cross each other, a bar edge, the axis or the slide g
 Every chart points the listener at one thing, with color and a callout. No "Look at: ..." sentences.
 
 - **Color:** the one bar, segment or line point that carries the message gets the focus color (strong version of its color, bold label). Everything else stays in its normal pastel or mist grey. One focus per chart.
-- **Callout:** a short phrase that states the takeaway (`22 s of Airflow for 4 s of work`, `Mosaic: 33 s to 13 s`), in the focus stroke color, plus one 1.25pt arrow in the same color pointing at the focus element. A phrase, not an instruction: never "look at" or "note that".
+- **Callout:** a short phrase that states the takeaway (`Batching reduces requests`, `Cache hits avoid database reads`), in the focus stroke color, plus one 1.25pt arrow in the same color pointing at the focus element. A phrase, not an instruction: never "look at" or "note that".
 - **Where the callout goes:** only in free space, so neither the text nor the arrow crosses another bar, label or legend.
   - Horizontal bars: reserve the right part of the chart (about 25% of its width) as a callout column. The text sits there level with the focus bar, and the arrow runs left along the bar's own row to stop just past its data label.
   - Columns and lines: reserve a strip above the plot (about 24% of the chart height) and put the legend at the bottom. The text sits in the strip above the focus column, and the arrow drops straight down to just above its data label.
@@ -195,7 +195,7 @@ When the point of a slide is a change (bars moving earlier, a wait shrinking, a 
 - Generate the GIF in the deck script from the same data and the same palette, fonts and grid as the native visuals. Never a screen recording.
 - Pace motion for readability rather than using one fixed timer across all slides. For dense diagrams, hold each logical state long enough to read (typically about 3 to 5 s), transition in about 1 s, and use a longer final hold when needed before looping. Simpler bar or timeline changes can use shorter holds (for example 1.5 to 2.5 s). Only the thing that changes moves.
 - Keep measured numeric labels at measured endpoints: interpolated transition frames are illustrative geometry, not new measurements, and state-reading holds must not look like task timing replay.
-- Label the state on the frame ("Before" then "After R12") and distinguish measured from illustrative visuals so a still screenshot still makes sense.
+- Label the state on the frame ("Before" then "After") and distinguish measured from illustrative visuals so a still screenshot still makes sense.
 - Render at about 150 dpi for the visual zone so it stays sharp on a projector. Keep it under about 2 MB.
 - Keep the editable native version of the same visual on an appendix slide, and say so in the notes.
 - Use GIFs where motion clarifies a state change or comparison. One or two in the body is a sensible baseline, and more are justified when coherent reused diagrams earn them; keep everything else static and native.
@@ -205,7 +205,7 @@ When the point of a slide is a change (bars moving earlier, a wait shrinking, a 
 For an engineering audience, explain how the relevant part of the system works so each change makes sense mechanically. Use a dedicated technical background slide when a mechanism needs its own space; in an investigation deck, a problem, fix, and mechanism or tradeoff sequence can also cover this without forcing an extra background slide after every change.
 
 - Layout: Technical text + visual. Numbered explanation sentences on the left, a supporting diagram on the right, and real code/config in the left-column command chip. Use text-only if a diagram would merely repeat the explanation.
-- Title: the mechanism as a technical statement, such as "Deferral releases worker slots but adds a resume path". If a context line is used, it identifies the relevant change or setting without a generic "Background for..." introduction.
+- Title: the mechanism as a technical statement, such as "Pagination limits response size but adds requests". If a context line is used, it identifies the relevant change or setting without a generic "Background for..." introduction.
 - Diagram: the components that take part, grouped in dashed zones by system (Kubernetes, Airflow, the database, the cloud service). Zone labels go top-right inside the zone, because step badges sit top-left of the boxes.
 - Numbered badges on diagram boxes follow execution order. The left explanation uses matching numbered sentences, with enough detail to state what each actor does and what triggers the next step.
 - Color: components in slate, the hops that cost time in rose, what the change does in sage. Stage colors only when the box is a pipeline stage.
@@ -281,21 +281,21 @@ Leave about 15% slack in text boxes and recheck wrapping after any font change. 
 
 ## Sources
 
-Sources are links. A source line that only names a system or a date ("Airflow REST API, staging, 26 Oct 2026") adds noise and nobody can follow it, so leave it out.
+Sources are links. A source line that only names a system or a date ("service metrics, staging") adds noise and nobody can follow it, so leave it out.
 
-- On the slide: one muted 9pt line at the bottom, only when there is a real URL: `Source: ` followed by short clickable labels (`orchestration #222`, `Airflow docs: Deferrable Operators`). Each label carries its hyperlink.
+- On the slide: one muted 9pt line at the bottom, only when there is a real URL: `Source: ` followed by short clickable labels (`change request`, `API documentation: Pagination`). Each label carries its hyperlink.
 - No URL, no source line. Internal measurements without a link (run history, metrics, a local report) get no source line on the slide. Say where the numbers come from in the speaker notes instead.
 - Sources slide, after the review slide: a numbered list of the linked sources only, with title, publisher, date and the full URL as a clickable link. No entries without a URL.
 - Prefer primary sources (docs, papers, PRs, official reports, the vendor's own numbers) over blog summaries.
 - Look sources up, do not cite from memory. Check the page really says what the slide claims and that the link opens.
-- His own experience or opinion: no source needed, but phrase it as his view, not as fact.
-- External claims still need a link. If you cannot find one, drop the claim or mark it "unsourced" in the speaker notes, and list those slides for him at delivery. Never make up a citation or a URL.
+- The speaker's own experience or opinion: no source needed, but attribute it to the speaker rather than presenting it as fact.
+- External claims still need a link. If you cannot find one, drop the claim or mark it "unsourced" in the speaker notes, and list those slides for the user at delivery. Never make up a citation or a URL.
 
 ## Building the file
 
 Use a scripted generator that runs on macOS and writes native objects: `pptxgenjs` (Node) or `python-pptx` (Python, run with `uv`). Use whichever is available. Do not use tools that export slides as images (Marp or reveal exports, HTML to PDF to PPTX), because the result is not editable.
 
-- Set the theme fonts and build the layouts from the layout section in the file itself, so he can restyle in one place and add slides that match.
+- Set the theme fonts and build the layouts from the layout section in the file itself, so the user can restyle in one place and add slides that match.
 - Keep the palette, the category-to-color map, the grid numbers and the font scale as named constants at the top of the generator.
 - Real placeholders for titles, optional context and explanation so outline view and accessibility work; remove unused context placeholders rather than leaving them blank.
 - Charts via the library's native chart API. Diagrams via shapes and connectors with meaningful object names.
@@ -305,7 +305,7 @@ Use a scripted generator that runs on macOS and writes native objects: `pptxgenj
 
 ## Check before delivering
 
-1. Render the deck to images (LibreOffice headless to PDF, then to images) and look at every slide. On his Mac, PowerPoint and Keynote AppleScript exports hang or fail silently because of sandbox dialogs, so do not rely on them. If LibreOffice is not installed, ask him to open the file himself or to approve installing it.
+1. Render the deck to images (LibreOffice headless to PDF, then to images) and look at every slide. If the rendering tool is unavailable, ask the user to open the file or approve installing a renderer. Do not claim a visual check that did not run.
 2. Fix text overflow, overlaps, arrows crossing labels, uneven spacing, anything touching the slide edge or leaving the grid.
 3. Read only the titles in order. Do they tell the story?
 4. Content slides use technical definitions, execution mechanics and causal explanations, defining terms and formula symbols before use and distinguishing analogous resource budgets. Text is left-aligned in the left column; supporting visuals are on the right unless a full-width exception is justified. If a context line is used, it identifies scope rather than a conversational lead-in; if omitted, essential scope stays in the body or notes with no blank reserved band. Neighboring slides explain how they connect. Command chips distinguish runnable shell commands from code, config, HTTP/API or metric references, label abbreviated excerpts as non-runnable (or keep full commands in notes), match the slide's measured targets and windows, and label any fixture output on the slide.
@@ -318,4 +318,4 @@ Use a scripted generator that runs on macOS and writes native objects: `pptxgenj
 11. Search all text and notes for em dashes and the banned words. Remove them.
 12. Confirm nothing that should be editable is an image, apart from the GIFs.
 
-Deliver the .pptx with one or two lines: what the story is, and what still needs him (unsourced claims, numbers to confirm, the font note).
+Deliver the .pptx with one or two lines: what the story is, and what still needs user input, such as unsourced claims, numbers to confirm or font availability.

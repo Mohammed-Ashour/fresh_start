@@ -45,7 +45,7 @@ Source in file context     Comment              Recommendation
 
 ## Warm paper theme
 
-The user rejected the white-and-blue result. This preference overrides the earlier cool palette above.
+Warm paper is the default theme and overrides the earlier palette above.
 
 Use warm paper with forest accents. Canvas #e9e3d5, cream reading surface #f8f4e8, oat code surface #f0edde, dark olive ink #303a30, secondary olive-gray #626653, and forest action #3e5e43. Buttons use cream text on forest green. Source labels and graphs use parchment and sage, not blue. No pure-white reading panels. Preserve the existing type scale, spacing, compact metadata, and three-column layout.
 

@@ -33,7 +33,7 @@ rg -n '^\s*#\s*(def|class|if|for|while|try|except|with|return|import|from)\b' sr
 ```
 - Duplicate logic candidates:
 ```bash
-rg -n 'def _register_commands_once|def _ensure_registered|def main' src/hydrosat/hywater/cli
+rg -n 'def (register|initialize|main)\b' src
 ```
 - Dependency usage map (Python repos):
 ```bash

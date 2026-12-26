@@ -28,7 +28,7 @@ The skill copies follow the same status rules as extensions (see [Picker and sta
 | `frontend-skill` | Visually strong landing pages, apps, and UI |
 | `grill-me` | Stress-test a plan or design via relentless questioning |
 | `handoff` | Compact the conversation into a handoff document |
-| `mo-presentation` | Story-driven, sourced, editable PowerPoint decks: golden-ratio layouts, native charts with callouts, GIFs for change |
+| `presentation` | Story-driven, sourced, editable PowerPoint decks: golden-ratio layouts, native charts with callouts, GIFs for change |
 | `plain-docs` | Write or rewrite docs readers can act on without guessing; no fluff, no invented facts |
 | `ponytail` | Force the laziest solution that actually works |
 | `ponytail-audit` | Whole-repo audit for over-engineering |
