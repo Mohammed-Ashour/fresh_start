@@ -263,5 +263,9 @@ export function vibeEnv(base: NodeJS.ProcessEnv, home: StagedHome): NodeJS.Proce
     VIBE_DEFAULT_APPROVAL_POLICY: "ask",
     VIBE_ENABLE_AUTO_APPROVE: "false",
     VIBE_BYPASS_TOOL_PERMISSIONS: "false",
+    // Drops Vibe's stock guidance block and its self-help plugins from the prompt (Vibe 3.2.9,
+    // `experimental_minimal_harness_prompt`): the host sends its own instructions. Measured on
+    // mistral-5-0-flash and -nano: 10 to 16% fewer input or output tokens, no slower.
+    VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT: "true",
   };
 }
