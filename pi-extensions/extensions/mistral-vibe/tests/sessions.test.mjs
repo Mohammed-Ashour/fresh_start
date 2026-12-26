@@ -258,3 +258,20 @@ test("without a composed prompt from the host, later system updates are still se
   assert.equal(replay.split("BASE-ONLY").length - 1, 1);
   assert.match(replay, /<system_update>[\s\S]*LATE-RULE/);
 });
+
+test("a section patched twice before a rebuild is not resent with its older value", async (t) => {
+  const box = sandbox(t);
+  const vibe = makeCore(t, box, { spare: false });
+  const m = model();
+  const sys = system("BASE-PROMPT");
+  const a = user("one");
+  const r1 = await call(vibe, m, [sys, a]);
+  const first = { role: "system", content: "", sections: { model: "<model>MODEL-A</model>" }, timestamp: Date.now() };
+  const second = { role: "system", content: "", sections: { model: "<model>MODEL-B</model>" }, timestamp: Date.now() };
+  const edited = { ...r1.message, content: [{ type: "text", text: "something else" }] };
+  await call(vibe, m, [sys, a, edited, first, second, user("two")]);
+  const replay = box.events("prompt").at(-1).text;
+  assert.match(replay, /<system_instructions>[\s\S]*MODEL-B[\s\S]*<\/system_instructions>/);
+  assert.doesNotMatch(replay, /MODEL-A/, "the overridden value never reaches Vibe");
+  assert.doesNotMatch(replay, /<system_update>/);
+});

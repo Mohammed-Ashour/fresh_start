@@ -120,7 +120,7 @@ function resultTag(message: ToolResultMsg): string {
  * with tool calls and results kept as structured tags and images as real image blocks. `tools` are
  * the host tools Vibe can call directly (the ones it listed from the bridge).
  */
-export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], tools: readonly BridgeTool[], render: SystemRenderer = renderSystemUpdate): void {
+export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], tools: readonly BridgeTool[], render: SystemRenderer = renderSystemUpdate, composed = false): void {
   builder.text(bridgeNote(tools));
   if (systemPrompt.trim()) {
     builder.text(`<system_instructions>\n${systemPrompt.trim()}\n</system_instructions>\n\n`);
@@ -141,16 +141,18 @@ export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], s
     }
     builder.text("</conversation_so_far>\n\n");
   }
-  renderDelta(builder, trailing.filter((m) => !(m.role === "system" && reflectedIn(m, systemPrompt))), render);
+  // A composed prompt already holds every system message's current state, so none is sent again
+  // (an older patch sent after it would look like the latest value). Without a composer the prompt is
+  // only the first message's text: skip what it contains and send later updates in order.
+  const fresh = trailing.filter((m) => !(m.role === "system" && (composed || reflectedIn(m, systemPrompt))));
+  renderDelta(builder, fresh, render);
 }
 
 /**
- * Whether a system message is already part of the system prompt sent above it. Pi composes the
- * current prompt from every system message (its initial one and later model, tool or skill
- * updates), so on a rebuild those messages would otherwise reach Vibe twice: once inside
- * <system_instructions> and again as <system_update>. Measured: the first prompt of every new
- * session carried the whole system prompt twice. A host without a composed prompt sends only the
- * first message's text as the prompt, so its later updates are not contained and are still sent.
+ * For a host without a composed prompt: whether a system message is already in the prompt (its
+ * first message is). Without this, the first prompt of every new session carried the system prompt
+ * twice: once inside <system_instructions> and again as <system_update>. A message with only
+ * removed (null) sections has no text to match and is still sent.
  */
 function reflectedIn(message: SystemMsg, systemPrompt: string): boolean {
   const prompt = systemPrompt.trim();
