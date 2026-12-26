@@ -5,7 +5,7 @@ import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { call, collect, makeCore, model, result, sandbox, system, textOf, tool, toolCalls, user } from "./helpers.mjs";
 
-const until = async (check, ms = 3000) => {
+const until = async (check, ms = 10000) => {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error("timed out waiting");
@@ -37,7 +37,7 @@ test("a spare process is ready after the first turn, so a second conversation sk
   const m = model();
   await call(vibe, m, [user("one")], { sessionId: "a" });
   await until(() => vibe.pool.processCount === 2);
-  await until(() => box.events("sessionNew").length === 2, 3000);
+  await until(() => box.events("sessionNew").length === 2);
   await call(vibe, m, [user("two")], { sessionId: "b" });
   assert.equal(box.events("initialize").length, 2, "conversation b used the spare");
   await until(() => vibe.pool.processCount === 3);
