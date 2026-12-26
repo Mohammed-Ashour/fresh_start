@@ -106,7 +106,9 @@ def code_block(code, start=1, highlights=(), prefix='', finding_anchor='', affec
         marked = number in highlights
         related = number in affected and not marked
         ident = f' id="{prefix}-L{number}"' if prefix else ''
-        content = esc(line) or ' '
+        # A lone carriage return stays in its line (line numbers count newlines only); show it
+        # as a symbol, since a browser would turn it into a second visual row.
+        content = esc(line.replace('\r', '␍')) or ' '
         if marked:
             content = f'<mark>{content}</mark>'
         label = f'<span class="ln" aria-hidden="true">{number}</span>'
