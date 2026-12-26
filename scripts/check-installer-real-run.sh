@@ -278,7 +278,7 @@ expect_file() {
 
 # expect_row NAME TEXT LABEL: the last run's output has a row for NAME that contains TEXT.
 expect_row() {
-    if ! grep -F -- " $1 " "$OUT" | grep -Fq -- "$2"; then
+    if ! grep -Fq -- "$2" < <(grep -F -- " $1 " "$OUT"); then
         echo "FAIL: $3: no \"$1\" row with \"$2\"" >&2
         cat "$OUT" >&2
         exit 1
@@ -310,7 +310,7 @@ echo "ok: no shellenv line was appended to .zprofile"
 OUT="$WORK/out-probes.txt"
 PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/setup" list core > "$OUT" 2>&1 || { echo "FAIL: list core exited non-zero" >&2; cat "$OUT" >&2; exit 1; }
 expect_row zsh "installed" "macOS /bin/zsh counts as zsh"
-if grep -F " zsh " "$OUT" | grep -Fq "not installed"; then echo "FAIL: zsh shows not installed although /bin/zsh exists" >&2; cat "$OUT" >&2; exit 1; fi
+if grep -Fq "not installed" < <(grep -F " zsh " "$OUT"); then echo "FAIL: zsh shows not installed although /bin/zsh exists" >&2; cat "$OUT" >&2; exit 1; fi
 expect_row git "not installed" "the /usr/bin/git stub does not count as the git formula"
 
 # 1c. The pi CLI installs as an npm global when it is missing; node is already there (a shim here).
@@ -403,7 +403,9 @@ run_setup "forced overwrite with failing copy exits 1" 1 install latest-model --
 expect_text "copy failed" "copy failure is reported"
 [[ -f "$PI_DIR/extensions/latest-model/index.ts" ]] || { echo "FAIL: old latest-model was removed after copy failure" >&2; exit 1; }
 diff -r "$WORK/latest-model-backup" "$PI_DIR/extensions/latest-model" >/dev/null 2>&1 || { echo "FAIL: old latest-model was modified after copy failure" >&2; exit 1; }
-[[ -z "$(ls -A "$PI_DIR/extensions" | grep -E '\.latest-model\.(tmp|old)\.')" ]] || { echo "FAIL: temporary paths were not cleaned up" >&2; exit 1; }
+for leftover in "$PI_DIR/extensions"/.latest-model.tmp.* "$PI_DIR/extensions"/.latest-model.old.*; do
+    [[ -e "$leftover" ]] && { echo "FAIL: temporary paths were not cleaned up: $leftover" >&2; exit 1; }
+done
 unset CP_MODE
 echo "ok: failed copy preserved the old item and cleaned up temporary paths"
 

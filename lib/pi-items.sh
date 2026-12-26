@@ -96,8 +96,8 @@ pi_item_name() {
 pi_notify() {
     local k
     k="$(kind_index "${C_KIND[$1]}")" || return 0
+    # shellcheck disable=SC2034  # read by setup for the next-step hint
     case "${K_NOTIFY[k]}" in
-        # shellcheck disable=SC2034  # read by setup for the next-step hint
         pi) PI_CHANGED=true ;;
         roam) ROAM_CHANGED=true ;;
     esac
@@ -489,6 +489,7 @@ retire_pi_packages() {
                 if [[ "$DRY_RUN" == true ]]; then
                     ui_row "-" "$UI_YELLOW" "$label" "would remove" "replaced by $replacement; pi remove $source"
                 elif log="$(pi remove "$source" 2>&1 </dev/null)"; then
+                    # shellcheck disable=SC2034  # read by setup for the next-step hint
                     PI_CHANGED=true
                     ui_row "-" "$UI_YELLOW" "$label" "removed" "replaced by $replacement"
                 else
@@ -660,7 +661,8 @@ pi_run() {
         fi
         # Stage temp files in a hidden directory next to the target, outside the discovery root.
         # Verify same filesystem so mv stays an atomic rename, not copy+delete.
-        local staging_dir="$(dirname "$target_dir")/.staging"
+        local staging_dir
+        staging_dir="$(dirname "$target_dir")/.staging"
         mkdir -p "$staging_dir" || { RESULT_FAILED+=("$name"); return 1; }
         local target_dev staging_dev
         target_dev=$(stat -f %d "$target_dir" 2>/dev/null || stat -c %d "$target_dir" 2>/dev/null)
