@@ -1214,7 +1214,7 @@ export class VibePool {
     const trailing = messages.slice(lastAssistant + 1);
     const builder = new PromptBuilder(proc.conn.supportsImages);
     if (history.some((m) => m.role !== "system")) this.stats.replays++;
-    renderReplay(builder, history, request.systemPrompt, trailing, this.render);
+    renderReplay(builder, history, request.systemPrompt, trailing, proc.bridge.listedTools ?? request.tools, this.render);
     worker.told = undefined;
     const note = this.toolChanges(worker, request.tools);
     if (note) builder.text(note);

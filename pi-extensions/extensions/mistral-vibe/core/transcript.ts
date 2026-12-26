@@ -9,8 +9,8 @@
  */
 
 import type { AcpContent } from "./acp.ts";
-import type { BridgeTool, McpContent } from "./bridge.ts";
-import { BRIDGE_NOTE } from "./profile.ts";
+import { CALL_TOOL, type BridgeTool, type McpContent } from "./bridge.ts";
+import { bridgeNote, toolRef } from "./profile.ts";
 import type { ImageContent, Msg, SystemMsg, TextContent, ToolResultMsg } from "./types.ts";
 
 const cache = new WeakMap<object, string>();
@@ -117,10 +117,11 @@ function resultTag(message: ToolResultMsg): string {
 
 /**
  * The first prompt of a rebuilt session: the host's system prompt and the conversation so far,
- * with tool calls and results kept as structured tags and images as real image blocks.
+ * with tool calls and results kept as structured tags and images as real image blocks. `tools` are
+ * the host tools Vibe can call directly (the ones it listed from the bridge).
  */
-export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], render: SystemRenderer = renderSystemUpdate): void {
-  builder.text(BRIDGE_NOTE);
+export function renderReplay(builder: PromptBuilder, messages: readonly Msg[], systemPrompt: string, trailing: readonly Msg[], tools: readonly BridgeTool[], render: SystemRenderer = renderSystemUpdate): void {
+  builder.text(bridgeNote(tools));
   if (systemPrompt.trim()) {
     builder.text(`<system_instructions>\n${systemPrompt.trim()}\n</system_instructions>\n\n`);
   }
@@ -216,7 +217,7 @@ export function toolNote(added: readonly BridgeTool[], removed: readonly string[
   if (added.length === 0 && removed.length === 0) return "";
   const lines = ["<tools_changed>"];
   if (added.length > 0) {
-    lines.push(`New tools are available. Call them through pi_call_tool with {"name": ..., "arguments": {...}}:`);
+    lines.push(`New tools are available. Call them inside run_typescript through ${toolRef(CALL_TOOL)}({ name: ..., arguments: {...} }):`);
     for (const tool of added) lines.push(`- ${tool.hostName}: ${tool.description.replace(/\s+/g, " ").slice(0, 300)}\n  schema: ${JSON.stringify(tool.inputSchema)}`);
   }
   if (removed.length > 0) lines.push(`These tools are no longer available; do not call them: ${removed.join(", ")}`);

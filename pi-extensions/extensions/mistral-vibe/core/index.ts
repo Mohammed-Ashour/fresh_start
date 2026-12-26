@@ -7,6 +7,6 @@ export {
 } from "./discovery.ts";
 export { findVibeAcp, maxCompactThreshold, makeTempDir, removeTree, resolveVibeHome, cacheDir, sweepStaleTemp } from "./home.ts";
 export { bridgeToolFromTitle, bridgeToolOf, projectTools, type BridgeTool, type ToolCallInfo } from "./bridge.ts";
-export { AGENT_PROFILE_TOML, AGENT_NAME, BRIDGE_NOTE, NATIVE_TOOLS } from "./profile.ts";
+export { AGENT_PROFILE_TOML, AGENT_NAME, NATIVE_TOOLS, bridgeNote, signature, toolRef } from "./profile.ts";
 export { renderSystemUpdate, type SystemRenderer } from "./transcript.ts";
 export type { HostApi, ModelLike, Msg, ThinkingLevel, ToolDef } from "./types.ts";

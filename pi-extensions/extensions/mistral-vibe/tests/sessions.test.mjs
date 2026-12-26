@@ -77,7 +77,7 @@ test("a tool-set change updates the bridge without rebuilding; new tools work th
   assert.equal(box.events("sessionNew").length, 1, "no new session");
   assert.equal(vibe.pool.stats.replays, 0);
   const prompt = box.events("prompt").at(-1).text;
-  assert.match(prompt, /tools_changed[\s\S]*grep[\s\S]*no longer available[\s\S]*read/);
+  assert.match(prompt, /tools_changed[\s\S]*run_typescript through tools\.mcp_pi\.call_tool\([\s\S]*grep[\s\S]*no longer available[\s\S]*read/);
   // The fake calls call_tool with {n:1} (no name): the bridge answers with the available list, not a park.
   assert.equal(parked.message.stopReason, "stop");
   assert.match(textOf(parked.message), /Available: grep/);
