@@ -403,8 +403,11 @@ run_setup "forced overwrite with failing copy exits 1" 1 install latest-model --
 expect_text "copy failed" "copy failure is reported"
 [[ -f "$PI_DIR/extensions/latest-model/index.ts" ]] || { echo "FAIL: old latest-model was removed after copy failure" >&2; exit 1; }
 diff -r "$WORK/latest-model-backup" "$PI_DIR/extensions/latest-model" >/dev/null 2>&1 || { echo "FAIL: old latest-model was modified after copy failure" >&2; exit 1; }
-for leftover in "$PI_DIR/extensions"/.latest-model.tmp.* "$PI_DIR/extensions"/.latest-model.old.*; do
-    [[ -e "$leftover" ]] && { echo "FAIL: temporary paths were not cleaned up: $leftover" >&2; exit 1; }
+for leftover in "$PI_DIR"/{.staging,extensions}/.latest-model.{tmp,old}.*; do
+    if [[ -e "$leftover" || -L "$leftover" ]]; then
+        echo "FAIL: temporary path was not cleaned up: $leftover" >&2
+        exit 1
+    fi
 done
 unset CP_MODE
 echo "ok: failed copy preserved the old item and cleaned up temporary paths"
