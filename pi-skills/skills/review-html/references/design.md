@@ -43,7 +43,7 @@ Source in file context     Comment              Recommendation
 - Are explanatory text and diagrams comfortably spaced, with no cramped labels?
 - Are the same relationships clear on mobile?
 
-## Current theme, user revision
+## Warm paper theme
 
 The user rejected the white-and-blue result. This preference overrides the earlier cool palette above.
 
