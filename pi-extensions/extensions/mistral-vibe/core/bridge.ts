@@ -160,6 +160,7 @@ interface Escalation { hostName: string; result?: BridgeResult; wake?: () => voi
 
 export class Bridge {
   readonly descriptor: { name: string; type: "http"; url: string; headers: { name: string; value: string }[] };
+  direct = false;
   /** The tools returned by the most recent `tools/list`: what Vibe can call directly. Reset per session. */
   listedTools: readonly BridgeTool[] | undefined;
   /** Receives each call; returns false when no session is accepting calls. */
@@ -275,7 +276,8 @@ export class Bridge {
     let callArgs = args;
     if (name === CALL_TOOL) {
       const wanted = typeof args.name === "string" ? args.name.replace(/^(tools\.)?(mcp_pi\.|pi_)/, "") : "";
-      tool = this.registry.find((t) => t.hostName === wanted || t.name === wanted);
+      if (this.direct) tool = this.registry.find(t => t.hostName === args.name || t.name === args.name);
+      tool ??= this.registry.find((t) => t.hostName === wanted || t.name === wanted);
       const inner = args.arguments;
       callArgs = inner && typeof inner === "object" && !Array.isArray(inner) ? (inner as Record<string, unknown>) : {};
       if (!tool) return text(`Unknown or removed tool: ${wanted || "(no name)"}. Available: ${this.registry.map((t) => t.hostName).join(", ")}`, true);
@@ -327,7 +329,7 @@ export class Bridge {
           this.escalations.set(callId, { hostName });
           resolve(text(
             `STILL RUNNING: the host tool "${hostName}" is still running.\n` +
-            `Call ${toolRef(POLL_TOOL)}({ callId: "${callId}" }) inside run_typescript to wait for its result. Keep polling until it finishes; do not end your turn or start unrelated work meanwhile.`,
+            `Call ${this.direct ? POLL_TOOL : toolRef(POLL_TOOL)}({ callId: "${callId}" })${this.direct ? "" : " inside run_typescript"} to wait for its result. Keep polling until it finishes; do not end your turn or start unrelated work meanwhile.`,
           ));
         }, this.escalateAfterMs);
         (timer as { unref?: () => void }).unref?.();
