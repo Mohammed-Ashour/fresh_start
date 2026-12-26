@@ -95,7 +95,9 @@ function objectSchema(value: unknown): Record<string, unknown> {
 }
 
 export function toolFingerprint(tool: BridgeTool): string {
-  return JSON.stringify([tool.hostName, tool.description, tool.inputSchema]);
+  // The name too: if a collision suffix moves to another host tool, Vibe's listed name must not keep
+  // pointing at the old one.
+  return JSON.stringify([tool.hostName, tool.name, tool.description, tool.inputSchema]);
 }
 
 /** Verbs Vibe puts before a tool name in titles and status lines ("Run mcp_pi.x", "Waiting for approval to run mcp_pi.x"). */

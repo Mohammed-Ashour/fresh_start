@@ -115,28 +115,36 @@ function summary(description: string): string {
  */
 export function signature(schema: Record<string, unknown>, max = 400): string {
   const fields = fieldsOf(schema, 0);
-  if (!fields) return typeOf(schema, 0);
+  if (!fields) {
+    const text = typeOf(schema, 0);
+    return text.length > max ? `${text.slice(0, max - 3)}...` : text;
+  }
   if (fields.length === 0) return "{}";
   const out: string[] = [];
-  let used = 4;
-  for (const field of fields) {
-    const piece = field.length > 120 ? `${field.slice(0, field.indexOf(":") + 1)} unknown` : field;
-    if (used + piece.length + 2 > max) { out.push("..."); break; }
+  let used = 4; // "{ " and " }"
+  for (const [i, field] of fields.entries()) {
+    const full = `${field.key}: ${field.type}`;
+    const piece = full.length > 120 ? `${field.key}: unknown` : full;
+    const more = i < fields.length - 1 ? 5 : 0; // room for a following "; ..."
+    if (used + piece.length + 2 + more > max) { out.push("..."); break; }
     out.push(piece);
     used += piece.length + 2;
   }
   return `{ ${out.join("; ")} }`;
 }
 
-/** The fields of an object schema, required ones first; undefined for a schema that is not an object. */
-function fieldsOf(schema: unknown, depth: number): string[] | undefined {
+/** The fields of an object schema (key with its `?`, and type), required ones first; undefined for a non-object schema. */
+function fieldsOf(schema: unknown, depth: number): { key: string; type: string }[] | undefined {
   if (!schema || typeof schema !== "object") return undefined;
   const s = schema as Record<string, any>;
   const type = Array.isArray(s.type) ? s.type.find((t: string) => t !== "null") : s.type;
   if ((type !== "object" && type !== undefined) || s.enum || s.anyOf || s.oneOf || "const" in s) return undefined;
   const props = s.properties && typeof s.properties === "object" ? Object.entries(s.properties as Record<string, unknown>) : [];
   const required = new Set(Array.isArray(s.required) ? s.required : []);
-  const field = ([key, value]: [string, unknown]) => `${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}${required.has(key) ? "" : "?"}: ${typeOf(value, depth + 1)}`;
+  const field = ([key, value]: [string, unknown]) => ({
+    key: `${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}${required.has(key) ? "" : "?"}`,
+    type: typeOf(value, depth + 1),
+  });
   return [...props.filter(([k]) => required.has(k)), ...props.filter(([k]) => !required.has(k))].map(field);
 }
 
@@ -168,7 +176,7 @@ function typeOf(schema: unknown, depth: number): string {
       const props = s.properties && typeof s.properties === "object" ? Object.entries(s.properties as Record<string, unknown>) : [];
       if (props.length === 0) return type === "object" || depth === 0 ? (depth === 0 ? "{}" : "object") : "unknown";
       if (depth >= 3) return "object";
-      return `{ ${fieldsOf(s, depth)!.join("; ")} }`;
+      return `{ ${fieldsOf(s, depth)!.map((f) => `${f.key}: ${f.type}`).join("; ")} }`;
     }
     default: return "unknown";
   }
