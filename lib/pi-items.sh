@@ -452,11 +452,14 @@ pi_migrations() {
 }
 
 # replacement_ready NAME: 0 when the catalog item NAME is installed, or in a dry run in this run's plan.
-# setup retires what it replaced after the plan ran, so a failed install never removes the old one.
+# setup retires what it replaced after the plan ran, so a failed install never removes the old one. Only a
+# run whose plan has the replacement retires anything: an old plugin the user put back on purpose stays
+# until they install or update the replacement again.
 replacement_ready() {
     local i target
     i="$(catalog_index "$1")" || return 1
-    if [[ "$DRY_RUN" == true ]] && pi_planned "$i"; then return 0; fi
+    pi_planned "$i" || return 1
+    [[ "$DRY_RUN" == true ]] && return 0
     case "${C_FAMILY[i]}" in
         copy)
             target="$(pi_target_dir "${C_KIND[i]}")/$(pi_item_name "$i")"
@@ -556,9 +559,17 @@ retire_roam_pi() {
         [[ -n "$source" ]] || continue
         while read -r replacement folder plugin; do
             [[ -n "$replacement" ]] || continue
-            [[ "${path%/}" == */"$folder" || ",$plugins," == *",$plugin,"* ]] || continue
+            # The plugin list decides when Roam reports one; the folder name only when it does not.
+            if [[ -n "$plugins" ]]; then
+                [[ ",$plugins," == *",$plugin,"* ]] || continue
+            else
+                [[ "${path%/}" == */"$folder" ]] || continue
+            fi
             detail="replaced by $replacement (Pi $pi_name)"
-            if [[ "$DRY_RUN" == true ]]; then
+            if [[ "$plugins" == *,* ]]; then
+                # Removing the source would also remove the other plugins it provides.
+                ui_warn "The Pi Roam source $source (Pi $pi_name) provides $plugin next to other plugins ($plugins), so it was kept. Remove $plugin from it by hand, or it loads next to $replacement."
+            elif [[ "$DRY_RUN" == true ]]; then
                 ui_row "-" "$UI_YELLOW" "$folder" "would remove" "$detail"
             elif log="$("${PI_ROAM_CMD[@]}" plugin remove "$source" --pi "$pi_name" 2>&1 </dev/null)"; then
                 ui_row "-" "$UI_YELLOW" "$folder" "removed" "$detail"
@@ -607,7 +618,7 @@ retire_roam_sources() {
         fi
     fi
     if [[ -n "$waiting" ]]; then
-        ui_note "Pi Roam is not running for: $waiting. The replaced plugin source ($folders) is checked there on the next ./setup run."
+        ui_note "Pi Roam is not running for: $waiting. The replaced plugin source ($folders) is checked there the next time ./setup installs or updates its replacement."
     fi
 }
 

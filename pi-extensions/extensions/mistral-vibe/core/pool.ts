@@ -386,7 +386,10 @@ export class VibePool {
       }
     }
     const info: ToolCallInfo = { ...known, ...own };
-    const bridged = bridgeToolOf(info);
+    // Without Vibe's structured name only the title identifies the call, and a native tool's title is
+    // free text (a bash command, say). Then the name must also be a tool this bridge offers.
+    const named = bridgeToolOf(info);
+    const bridged = named && (info.toolName || worker?.proc.bridge?.offers(named)) ? named : undefined;
     const options: { optionId: string; kind?: string }[] = Array.isArray(params?.options) ? params.options : [];
     const allow = options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind?.startsWith("allow"));
     const label = info.toolName ?? info.title ?? id ?? "unknown tool";
